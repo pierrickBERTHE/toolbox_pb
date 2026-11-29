@@ -12,9 +12,9 @@ Test Coverage:
     - Audio Decalator: Tests that menu choice '3' correctly invokes the audio decalator
     - Volume Adjust: Tests that menu choice '4' correctly invokes volume adjustment
     - SRT Extractor: Tests that menu choice '5' correctly invokes the SRT extractor
-    - Other Tools: Tests that menu choices '6-14' display correct launch messages
+    - Other Tools: Tests that menu choices '6-21' display correct launch messages
     - Invalid Input: Tests that invalid menu choices trigger an error message
-    - Exit Handler: Tests that menu choice '15' properly exits the application
+    - Exit Handler: Tests that menu choice '24' properly exits the application
     - Main Flow: Tests that the application runs without errors through the menu system
 """
 
@@ -225,8 +225,8 @@ def test_main_srt_extractor_offers_date_filtering(monkeypatch, tmp_path):
 
 
 def test_main_image_diapo_video_creator_called(monkeypatch):
-    """Test that choosing option '12' calls the image slideshow creator."""
-    monkeypatch.setattr("builtins.input", lambda _: "12")
+    """Test that choosing option '13' calls the image slideshow creator."""
+    monkeypatch.setattr("builtins.input", lambda _: "13")
 
     with (
         mock.patch(
@@ -250,8 +250,8 @@ def test_main_image_diapo_video_creator_called(monkeypatch):
 
 
 def test_main_image_reductor_called(monkeypatch):
-    """Test that choosing option '11' calls image_reductor."""
-    monkeypatch.setattr("builtins.input", lambda _: "11")
+    """Test that choosing option '12' calls image_reductor."""
+    monkeypatch.setattr("builtins.input", lambda _: "12")
 
     with (
         mock.patch(
@@ -280,7 +280,7 @@ def test_main_image_reductor_called(monkeypatch):
 @pytest.mark.parametrize(
     ("choice", "primary", "secondary", "extensions"),
     [
-        ("11", "image_reductor", "video_encodor", [".mp4"]),
+        ("12", "image_reductor", "video_encodor", [".mp4"]),
         ("1", "video_encodor", "image_reductor", [".jpg"]),
     ],
 )
@@ -328,7 +328,7 @@ def test_main_does_not_offer_complementary_reductor_without_matching_files(
     monkeypatch,
 ):
     """No extra prompt should appear when the other file type is absent."""
-    monkeypatch.setattr("builtins.input", lambda _: "11")
+    monkeypatch.setattr("builtins.input", lambda _: "12")
 
     with (
         mock.patch("toolbox_pb.ui.cli.image_reductor", return_value=False),
@@ -356,8 +356,8 @@ def test_main_does_not_offer_complementary_reductor_without_matching_files(
 
 
 def test_main_image_withoutbg_called(monkeypatch):
-    """Test that choosing option '13' calls image_withoutbg."""
-    monkeypatch.setattr("builtins.input", lambda _: "13")
+    """Test that choosing option '14' calls image_withoutbg."""
+    monkeypatch.setattr("builtins.input", lambda _: "14")
 
     with (
         mock.patch(
@@ -381,8 +381,8 @@ def test_main_image_withoutbg_called(monkeypatch):
 
 
 def test_main_audio_compressor_called(monkeypatch):
-    """Test that choosing option '14' calls audio_compressor."""
-    monkeypatch.setattr("builtins.input", lambda _: "14")
+    """Test that choosing option '15' calls audio_compressor."""
+    monkeypatch.setattr("builtins.input", lambda _: "15")
 
     with (
         mock.patch(
@@ -405,8 +405,8 @@ def test_main_audio_compressor_called(monkeypatch):
 
 
 def test_main_pdf_filigranor_called(monkeypatch):
-    """Test that choosing option '15' calls pdf_filigranor."""
-    answers = iter(["15", "Destinataire"])
+    """Test that choosing option '16' calls pdf_filigranor."""
+    answers = iter(["16", "Destinataire"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
 
     with (
@@ -430,8 +430,8 @@ def test_main_pdf_filigranor_called(monkeypatch):
 
 
 def test_main_pdf_assemblor_called(monkeypatch):
-    """Test that choosing option '16' calls pdf_assemblor."""
-    monkeypatch.setattr("builtins.input", lambda _: "16")
+    """Test that choosing option '17' calls pdf_assemblor."""
+    monkeypatch.setattr("builtins.input", lambda _: "17")
 
     with (
         mock.patch(
@@ -455,8 +455,8 @@ def test_main_pdf_assemblor_called(monkeypatch):
 
 
 def test_main_file_timeline_sorter_called(monkeypatch):
-    """Test that choosing option '18' calls file_timeline_sorter."""
-    monkeypatch.setattr("builtins.input", lambda _: "18")
+    """Test that choosing option '19' calls file_timeline_sorter."""
+    monkeypatch.setattr("builtins.input", lambda _: "19")
 
     with (
         mock.patch(
@@ -480,8 +480,8 @@ def test_main_file_timeline_sorter_called(monkeypatch):
 
 
 def test_main_file_str_remover_called(monkeypatch):
-    """Test that choosing option '19' calls file_str_remover."""
-    answers = iter(["19", "_compressed_90"])
+    """Test that choosing option '20' calls file_str_remover."""
+    answers = iter(["20", "_compressed_90"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
 
     with (
@@ -506,8 +506,8 @@ def test_main_file_str_remover_called(monkeypatch):
 
 
 def test_main_folder_date_renammer_called(monkeypatch):
-    """Test that choosing option '20' calls folder_date_renammer."""
-    monkeypatch.setattr("builtins.input", lambda _: "20")
+    """Test that choosing option '21' calls folder_date_renammer."""
+    monkeypatch.setattr("builtins.input", lambda _: "21")
 
     with (
         mock.patch(
@@ -539,17 +539,17 @@ def test_main_folder_date_renammer_called(monkeypatch):
         ("7", "Vidéo_srt_date_filtrator"),
         ("8", "Vidéo_ass_hard_integrator"),
         ("9", "Vidéo_rotator"),
-        ("10", "Image_defilor"),
-        ("11", "Image_reductor"),
-        ("12", "Image_diapo_video_creator"),
-        ("13", "Image_withoutbg"),
-        ("14", "Audio_compressor"),
-        ("15", "PDF_filigranor"),
-        ("16", "PDF_assemblor"),
-        ("17", "PDF_page_alternator"),
-        ("18", "File_timeline_sorter"),
-        ("19", "File_str_remover"),
-        ("20", "Folder_date_renammer"),
+        ("11", "Image_defilor"),
+        ("12", "Image_reductor"),
+        ("13", "Image_diapo_video_creator"),
+        ("14", "Image_withoutbg"),
+        ("15", "Audio_compressor"),
+        ("16", "PDF_filigranor"),
+        ("17", "PDF_assemblor"),
+        ("18", "PDF_page_alternator"),
+        ("19", "File_timeline_sorter"),
+        ("20", "File_str_remover"),
+        ("21", "Folder_date_renammer"),
     ],
 )
 def test_other_menu_choices(monkeypatch, capsys, choice, msg):
@@ -622,8 +622,7 @@ def test_other_menu_choices(monkeypatch, capsys, choice, msg):
         assert msg in captured.out
 
 
-# Decorator to parametrize invalid choices (not in 1-23)
-@pytest.mark.parametrize("choice", ["invalid", "", "0", "24", "-1", "abc"])
+@pytest.mark.parametrize("choice", ["invalid", "", "0", "25", "-1", "abc"])
 def test_main_invalid_choice(monkeypatch, capsys, choice):
     """Test that invalid choices are handled properly.
     Args:
@@ -658,9 +657,38 @@ def test_main_invalid_choice(monkeypatch, capsys, choice):
         assert "Choix invalide" in captured.out
 
 
+@pytest.mark.parametrize(
+    ("answers", "dimensions"),
+    [
+        (["2"], (1920, 1080)),
+        (["5", "3411", "1920", "5", "3412", "1920"], (3412, 1920)),
+        (["q"], None),
+    ],
+)
+def test_option_10_runs_video_resizor(monkeypatch, capsys, answers, dimensions):
+    prompts = iter(["10", *answers])
+    monkeypatch.setattr("builtins.input", lambda _: next(prompts))
+    with (
+        mock.patch(
+            "toolbox_pb.ui.cli_helpers.video_resizor", return_value=False
+        ) as resizor,
+        mock.patch("toolbox_pb.core.func_global.summarize_files") as summary,
+    ):
+        main.main(APP_CONFIG)
+
+    output = capsys.readouterr().out
+    assert "10. Video_resizor\n\n-- IMAGE --" in output
+    assert "Lancement du Video_resizor" in output
+    if dimensions is None:
+        resizor.assert_not_called()
+        summary.assert_not_called()
+    else:
+        resizor.assert_called_once_with(APP_CONFIG, *dimensions)
+
+
 def test_main_cache_nettoyor(monkeypatch):
-    """Option 21 runs the cache cleaner without input/output summaries."""
-    monkeypatch.setattr("builtins.input", lambda _: "21")
+    """Option 22 runs the cache cleaner without input/output summaries."""
+    monkeypatch.setattr("builtins.input", lambda _: "22")
     with (
         mock.patch("toolbox_pb.ui.cli.cache_nettoyor") as cleaner,
         mock.patch("toolbox_pb.core.func_global.summarize_files") as summary,
@@ -671,8 +699,8 @@ def test_main_cache_nettoyor(monkeypatch):
 
 
 def test_main_youtube_downloader(monkeypatch):
-    """Option 22 invokes the terminal YouTube downloader."""
-    monkeypatch.setattr("builtins.input", lambda _: "22")
+    """Option 23 invokes the terminal YouTube downloader."""
+    monkeypatch.setattr("builtins.input", lambda _: "23")
     with (
         mock.patch(
             "toolbox_pb.ui.cli.run_youtube_downloader_interactive",
@@ -686,8 +714,8 @@ def test_main_youtube_downloader(monkeypatch):
 
 
 def test_main_quit(monkeypatch):
-    """Test that choosing option '23' exits the program."""
-    monkeypatch.setattr("builtins.input", lambda _: "23")
+    """Test that choosing option '24' exits the program."""
+    monkeypatch.setattr("builtins.input", lambda _: "24")
 
     # Mock python sys.exit to raise SystemExit
     with pytest.raises(SystemExit):
@@ -695,8 +723,8 @@ def test_main_quit(monkeypatch):
 
 
 def test_main_called(monkeypatch):
-    """Test that main runs without errors for choice '23' (quit)."""
-    monkeypatch.setattr("builtins.input", lambda _: "23")
+    """Test that main runs without errors for choice '24' (quit)."""
+    monkeypatch.setattr("builtins.input", lambda _: "24")
 
     # Mock others functions to avoid side effects
     with (
@@ -728,7 +756,7 @@ def test_pdf_page_alternator_missing_files_can_retry(
 
     cfg = SimpleNamespace(**vars(APP_CONFIG))
     cfg.INPUT_DIR = tmp_path
-    answers = iter(["17", ""])
+    answers = iter(["18", ""])
 
     def answer(prompt):
         value = next(answers)
@@ -773,7 +801,7 @@ def test_pdf_page_alternator_missing_files_can_quit(
 
     cfg = SimpleNamespace(**vars(APP_CONFIG))
     cfg.INPUT_DIR = tmp_path
-    answers = iter(["17", "q"])
+    answers = iter(["18", "q"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     with (
         mock.patch(

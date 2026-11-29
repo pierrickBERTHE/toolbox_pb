@@ -70,6 +70,45 @@ def test_recent_folder_entries_hides_gitkeep_and_sorts_by_modification(
     assert nicegui_app._recent_folder_entries(tmp_path / "missing") == []
 
 
+def test_workspace_preview_shows_media_details_and_reuses_metadata(
+    monkeypatch, tmp_path
+):
+    with nicegui_app.Image.new("RGB", (80, 60)) as image:
+        image.save(tmp_path / "photo.png")
+    (tmp_path / "clip.mp4").write_bytes(bytes(2000))
+    (tmp_path / "broken.mp3").write_bytes(bytes(1000))
+    def read_metadata(path, *, timeout):
+        if path.suffix == ".mp3":
+            raise RuntimeError("FFprobe could not read the file")
+        return {
+            "format": {"duration": "65.0"},
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "width": 1920,
+                    "height": 1080,
+                    "avg_frame_rate": "30000/1001",
+                    "codec_name": "h264",
+                },
+                {"codec_type": "audio", "codec_name": "aac"},
+            ],
+        }
+
+    probe = mock.Mock(side_effect=read_metadata)
+    monkeypatch.setattr(nicegui_app, "get_all_metadata", probe)
+    count, rows = nicegui_app._workspace_folder_preview(tmp_path)
+    details = {path.name: description for path, _, description in rows}
+    assert count == 3
+    assert details["photo.png"].endswith("80 × 60 px · PNG")
+    assert details["clip.mp4"] == (
+        "2.00 Ko · 1920 × 1080 px · 29.97 i/s · 0:01:05 · H264 · AAC"
+    )
+    assert details["broken.mp3"] == "1.00 Ko"
+
+    assert nicegui_app._workspace_folder_preview(tmp_path) == (count, rows)
+    assert probe.call_count == 2
+
+
 def test_save_uploaded_file_awaits_nicegui_write_and_creates_destination(
     tmp_path,
 ):
@@ -125,11 +164,52 @@ def test_clear_folder_content_ignores_a_missing_workspace(tmp_path):
 
 
 def test_tool_icons_match_all_declared_tool_specs():
-    """Every tool card has the supplied project artwork."""
-    assert len(nicegui_app.TOOLS) == 22
+    """All tool cards have the supplied project artwork."""
+    assert len(nicegui_app.TOOLS) == 23
     assert all(
         nicegui_app._tool_icon(tool) is not None for tool in nicegui_app.TOOLS
     )
+
+
+def test_resize_preview_recalculates_storage_when_resolution_changes(
+    monkeypatch, tmp_path
+):
+    config = replace(nicegui_app.APP_CONFIG, INPUT_DIR=tmp_path)
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(bytes(4096))
+    (tmp_path / "photo.jpg").touch()
+    monkeypatch.setattr(
+        nicegui_app, "probe_video_dimensions", lambda _: (3840, 2160)
+    )
+
+    async def io_bound(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(nicegui_app.run, "io_bound", io_bound)
+    controls = {}
+    for name in ("select", "table"):
+        def capture(
+            *args, key=name, factory=getattr(nicegui_app.ui, name), **kwargs
+        ):
+            controls[key] = factory(*args, **kwargs)
+            return controls[key]
+
+        monkeypatch.setattr(nicegui_app.ui, name, capture)
+
+    launch = mock.Mock()
+    asyncio.run(nicegui_app._build_resize_preview(config, launch)())
+    table = controls["table"]
+    assert [row["name"] for row in table.rows] == ["clip.mp4"]
+    assert table.rows[0]["target"] == "1920 × 1080"
+    assert table.rows[0]["pixels"] == "-75.0 %"
+    assert table.rows[0]["size"] == "4,1 Ko"
+    assert table.rows[0]["estimate"] == "1,0 Ko"
+    assert table.rows[0]["saving"] == "3,1 Ko économisés (75,0 %)"
+
+    controls["select"].set_value("4K UHD (3840 × 2160)")
+    assert table.rows[0]["target"] == "3840 × 2160"
+    assert table.rows[0]["saving"] == "0 % de variation"
+    launch.assert_not_called()
 
 
 def test_cache_cleaner_runner_does_not_pass_runtime_config(monkeypatch):
