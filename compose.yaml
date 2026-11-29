@@ -10,7 +10,7 @@ services:
     stdin_open: true
     tty: true
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       # Facultatif : autorise la verification de mises a jour sur un depot Hub prive.
       # Les valeurs restent dans les variables d'environnement du PC hote.

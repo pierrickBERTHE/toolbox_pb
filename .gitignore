@@ -35,5 +35,8 @@ git-cleanup.ps1
 # Personal tools
 /git-tools/*
 
+# VS Code
+/.vscode/
+
 # Documentation
 /docs/*
