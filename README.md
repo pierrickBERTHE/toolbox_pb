@@ -12,6 +12,7 @@ Fonctionnalites disponibles dans l'interface :
 - `Video_assemblor` : assemble plusieurs videos en un seul fichier. Si `data/segment/segments.csv` existe, il definit l'ordre des clips et leurs points de debut/fin ; sinon, les videos sont assemblees dans l'ordre des noms de fichiers. Chaque clip est affiche avec la meme orientation que dans VLC : les metadonnees de rotation sont appliquees a ses pixels pendant la normalisation, puis supprimees. Ainsi, une rotation d'une source ne se propage jamais aux clips suivants. Chaque clip est ensuite redimensionne sans deformation pour remplir toute la hauteur de la trame commune ; les formats portrait et paysage peuvent donc etre assembles sans bandes en haut ou en bas. Les sous-titres deja integres aux sources sont conserves et leurs timings sont recalcules ; une piste de dates est ajoutee si le flag correspondant est active. Le MP4 assemble contient un commentaire de suivi de traitement.
 - `Video_audio_decalator` : avance ou retarde la piste audio d'une video sans reencoder le flux video.
 - `Video_volume_adjust` : applique des variations de volume audio sur des plages temporelles definies dans `data/segment/boosts.csv`, sans reencoder le flux video.
+- `Video_resizor` : redimensionne les vidéos sans déformation, du HD à la 4K UHD ou avec des dimensions paires personnalisées. NiceGUI affiche un aperçu du gain estimé et le journal indique le gain réel. Les sorties conservent les sous-dossiers, la date de modification et l’historique des traitements.
 - `Video_srt_extractor` : extrait la piste de sous-titres deja integree a chaque video du dossier d'entree vers un fichier `.srt` independant place a cote de la video, et produit une copie de la video sans cette piste, sans reencoder l'audio ou la video. Les videos sans piste de sous-titres sont ignorees : rien n'est ecrit dans `data/output` pour elles.
 - `Video_srt_integrator` : integre `data/segment/sous_titre.srt` comme piste de sous-titres MP4 aux videos du dossier d'entree, sans reencoder l'audio ou la video.
 - `Video_srt_date_filtrator` : filtre les fichiers SRT (`.srt` ou `.txt`) : seule la premiere occurrence de chaque date est conservee. Les bilans avant/apres indiquent le nombre de dates distinctes, d'occurrences et de sous-titres detectes.
@@ -67,6 +68,8 @@ poetry run python -m toolbox_pb.ui.nicegui_app
 ```
 
 Puis ouvrir [http://localhost:8080](http://localhost:8080). NiceGUI est l’interface graphique de référence.
+Par défaut, le serveur écoute sur `127.0.0.1` et se consulte depuis le PC
+qui l’exécute.
 
 Pour utiliser le menu historique dans le terminal :
 
@@ -107,6 +110,10 @@ Les dossiers locaux `data/input`, `data/output`, `data/segment` et `log` sont
 montes dans le conteneur. Deposez donc les fichiers sources dans `data/input`
 sur Windows, ouvrez `http://localhost:8080`, puis recuperer les fichiers
 generes dans `data/output` sur Windows.
+
+Docker Compose publie le port 8080 sur `127.0.0.1` du PC hôte. Ouvrez
+`http://localhost:8080` depuis ce PC. Aucune ouverture du port dans le
+pare-feu Windows ni redirection sur la box Internet n’est nécessaire.
 
 Pour reconstruire l'image apres une mise a jour du code :
 
@@ -173,19 +180,19 @@ toolbox_pb/
 │   │   ├── events.py           # messages neutres emis par le coeur metier
 │   │   ├── progress.py         # progression neutre rendue par chaque interface
 │   │   ├── video/
-│   │   │   ├── main_video.py   # options 1 a 8 et 11
+│   │   │   ├── main_video.py   # options 1 à 10, ainsi que 13 pour le diaporama
 │   │   │   └── func_video.py   # traitements FFmpeg et SRT
 │   │   ├── image/
-│   │   │   ├── main_image.py   # options 9, 10 et 12
+│   │   │   ├── main_image.py   # options 11, 12 et 14
 │   │   │   └── func_image.py   # traitements et metadonnees image
 │   │   ├── audio/
-│   │   │   ├── main_audio.py   # option 13 : compression audio MP3
+│   │   │   ├── main_audio.py   # option 15 : compression audio MP3
 │   │   │   └── func_audio.py   # encodage et metadonnees MP3
 │   │   ├── pdf/
-│   │   │   ├── main_pdf.py     # options 14 a 16
+│   │   │   ├── main_pdf.py     # options 16 à 18
 │   │   │   └── func_pdf.py     # filigrane et fusion PDF
 │   │   └── file/
-│   │       ├── main_file.py    # options 15 a 17
+│   │       ├── main_file.py    # options 19 à 22
 │   │       └── func_file.py    # datation et copie des fichiers
 │   └── ui/
 │       ├── cli.py              # menu interactif historique
@@ -218,6 +225,10 @@ Le projet conserve la structure des sous-dossiers de `data/input` vers `data/out
 
 ### Regles communes
 
+Les sorties dérivées d’un seul fichier local reprennent sa date de
+modification. Le résultat d’un assemblage de plusieurs fichiers prend la
+date de sa génération.
+
 - Deposez uniquement les sources dans `data/input` ; `data/output` est reserve
   aux resultats et n'est jamais traite comme une entree.
 - Les sous-dossiers de `data/input` sont acceptes. Ils sont conserves dans
@@ -244,20 +255,21 @@ Le projet conserve la structure des sous-dossiers de `data/input` vers `data/out
 | 7 | `Video_srt_date_filtrator` | Un ou plusieurs fichiers SRT au format `.srt` ou `.txt` | Aucun | Un fichier filtre par source, ne conservant que la premiere occurrence de chaque date |
 | 8 | `Video_ass_hard_integrator` | Une ou plusieurs videos et un ou plusieurs fichiers `.srt` ou `.ass` | `template_sous_titre.ass` requis pour les SRT | Une video reencodee par source, avec les sous-titres incrustes |
 | 9 | `Video_rotator` | Une ou plusieurs vidéos acceptées | Aucun : l'angle est demandé dans le terminal | Une vidéo tournée par source |
-| 10 | `Image_defilor` | Images acceptees et/ou PDF | Aucun | Une video defilante par image ou page PDF |
-| 11 | `Image_reductor` | Images, et eventuellement autres fichiers a copier | Aucun | Images reduites et copies intactes des fichiers non-video |
-| 12 | `Image_diapo_video_creator` | Images acceptees ; un audio facultatif | Aucun | Un MP4 de diaporama avec piste de sous-titres |
-| 13 | `Image_withoutbg` | Images acceptees | Aucun | Une image sans arriere-plan par source |
-| 14 | `Audio_compressor` | Un ou plusieurs fichiers audio acceptes | Aucun | Un MP3 par source ; les MP3 deja au debit cible sont copies intacts |
-| 15 | `PDF_filigranor` | Un ou plusieurs PDF | Aucun ; le destinataire est demande au menu | Un PDF filigrane par source |
-| 16 | `PDF_assemblor` | Un ou plusieurs PDF | Aucun | Un seul PDF `pdf_assemblage.pdf` |
-| 17 | `PDF_page_alternator` | `impaire.pdf` et `paire.pdf` dans le dossier d’entree | Aucun | `pdf_pages_alternees.pdf` |
-| 18 | `File_timeline_sorter` | Tout fichier source sauf `.gitkeep` | Aucun | Une copie par fichier, prefixee par sa date de modification |
-| 19 | `File_str_remover` | Tout fichier source sauf `.gitkeep` | La chaîne à supprimer, demandée au menu | Une copie par fichier avec la chaîne retirée du nom |
-| 20 | `Folder_date_renammer` | Un ou plusieurs dossiers directement dans `data/input` | Aucun | Une copie complète de chaque dossier ; les noms contenant une date française valide sont préfixés par `AAMMJJ-` |
-| 21 | `Cache_nettoyor` | Aucun fichier dans `data/input` | Aucun | Nettoyage des caches locaux connus et bilan de l'espace libéré |
-| 22 | `YouTube Downloader` | Aucun : une URL YouTube est demandée | Aucun | Un MP3 ou MP4 dans `data/output`, avec des SRT éventuels pour le MP4 |
-| 23 | Quitter | — | — | Ferme l'application |
+| 10 | `Video_resizor` | Une ou plusieurs vidéos acceptées | Résolution prédéfinie ou largeur et hauteur en pixels | Une vidéo redimensionnée par source, dans les mêmes sous-dossiers |
+| 11 | `Image_defilor` | Images acceptees et/ou PDF | Aucun | Une video defilante par image ou page PDF |
+| 12 | `Image_reductor` | Images, et eventuellement autres fichiers a copier | Aucun | Images reduites et copies intactes des fichiers non-video |
+| 13 | `Image_diapo_video_creator` | Images acceptees ; un audio facultatif | Aucun | Un MP4 de diaporama avec piste de sous-titres |
+| 14 | `Image_withoutbg` | Images acceptees | Aucun | Une image sans arriere-plan par source |
+| 15 | `Audio_compressor` | Un ou plusieurs fichiers audio acceptes | Aucun | Un MP3 par source ; les MP3 deja au debit cible sont copies intacts |
+| 16 | `PDF_filigranor` | Un ou plusieurs PDF | Aucun ; le destinataire est demande au menu | Un PDF filigrane par source |
+| 17 | `PDF_assemblor` | Un ou plusieurs PDF | Aucun | Un seul PDF `pdf_assemblage.pdf` |
+| 18 | `PDF_page_alternator` | `impaire.pdf` et `paire.pdf` dans le dossier d’entree | Aucun | `pdf_pages_alternees.pdf` |
+| 19 | `File_timeline_sorter` | Tout fichier source sauf `.gitkeep` | Aucun | Une copie par fichier, prefixee par sa date de modification |
+| 20 | `File_str_remover` | Tout fichier source sauf `.gitkeep` | La chaîne à supprimer, demandée au menu | Une copie par fichier avec la chaîne retirée du nom |
+| 21 | `Folder_date_renammer` | Un ou plusieurs dossiers directement dans `data/input` | Aucun | Une copie complète de chaque dossier ; les noms contenant une date française valide sont préfixés par `AAMMJJ-` |
+| 22 | `Cache_nettoyor` | Aucun fichier dans `data/input` | Aucun | Nettoyage des caches locaux connus et bilan de l'espace libéré |
+| 23 | `YouTube Downloader` | Aucun : une URL YouTube est demandée | Aucun | Un MP3 ou MP4 dans `data/output`, avec des SRT éventuels pour le MP4 |
+| 24 | Quitter | — | — | Ferme l'application |
 
 `Video_assemblor` et `PDF_assemblor` classent leurs entrees par chemin relatif
 dans `data/input` lorsqu'aucun ordre explicite n'est fourni. Pour les autres
@@ -265,7 +277,7 @@ fonctionnalites, l'ordre n'a d'importance que lorsqu'il est indique ci-dessous.
 
 ### YouTube Downloader
 
-L'option `22` de l'interface CLI et la catégorie **Web** de NiceGUI
+L'option `23` de l'interface CLI et la catégorie **Web** de NiceGUI
 téléchargent une vidéo YouTube uniquement lorsque vous êtes autorisé à la
 récupérer. L'URL doit appartenir à `youtube.com` ou `youtu.be`. Les fichiers
 sont écrits directement dans `data/output` : `data/input` n'est pas utilisé.
@@ -383,7 +395,7 @@ Le meme fichier SRT est integre a chaque video source traitee par l'option 6.
 
 ## Diaporama video (`Image_diapo_video_creator`)
 
-L'option `11` cree `image_diapo_video_v-<codec_video>_a-<codec_audio>.mp4` dans
+L'option `13` cree `image_diapo_video_v-<codec_video>_a-<codec_audio>.mp4` dans
 `data/output`.
 
 - Toutes les images `.jpeg`, `.jpg` et `.png` de `data/input` et de ses sous-dossiers sont prises en compte dans un ordre deterministe.
@@ -396,7 +408,7 @@ L'option `11` cree `image_diapo_video_v-<codec_video>_a-<codec_audio>.mp4` dans
 
 ## Compression audio (`Audio_compressor`)
 
-L'option `13` convertit les fichiers audio acceptes, y compris ceux des
+L'option `15` convertit les fichiers audio acceptes, y compris ceux des
 sous-dossiers, en MP3 au debit defini par
 `AUDIO_COMPRESSOR_MP3_BITRATE_KBPS` (`160` kb/s par defaut). La structure des
 sous-dossiers est conservee dans `data/output`.
@@ -413,16 +425,16 @@ sous-dossiers est conservee dans `data/output`.
 
 ## Gestion des fichiers et des caches
 
-- `File_timeline_sorter` (option `17`) ajoute au nom de chaque copie la date de
+- `File_timeline_sorter` (option `19`) ajoute au nom de chaque copie la date de
   derniere modification sous la forme `AAAA-MM-JJ_HH-MM-SS__`. Un nom déjà
   préfixé de cette manière n'est pas préfixé une seconde fois.
-- `File_str_remover` (option `18`) retire de chaque nom de fichier la chaîne
+- `File_str_remover` (option `20`) retire de chaque nom de fichier la chaîne
   saisie dans le menu. Les fichiers sont copiés, sans modification des sources.
-- `Folder_date_renammer` (option `19`) traite uniquement les sous-dossiers
+- `Folder_date_renammer` (option `21`) traite uniquement les sous-dossiers
   immédiats de `data/input`. Une date française telle que `3 octobre 2026` ou
   `3 octobr 2026` est transformée en préfixe `261003-`; le reste du nom devient
   le titre. Un dossier sans date reconnue est simplement copié.
-- `Cache_nettoyor` (option `20`) est la seule opération qui n'utilise pas
+- `Cache_nettoyor` (option `22`) est la seule opération qui n'utilise pas
   `data/input` ou `data/output` : elle vide le contenu des caches détectés,
   mais conserve leurs dossiers. Les fichiers verrouillés sont ignorés et le
   bilan final indique l'espace réellement libéré.
