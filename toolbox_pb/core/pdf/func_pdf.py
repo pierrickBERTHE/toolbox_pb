@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 from collections.abc import Sequence
 from toolbox_pb.core.events import emit
+from toolbox_pb.core.func_global import preserve_file_modification_time
 
 
 def _import_pdf_dependencies():
@@ -215,6 +216,7 @@ def add_text_watermark_to_pdf(
         writer.write(output_file)
 
     # Print success message
+    preserve_file_modification_time(input_path, output_path)
     emit(f"Filigrane ajouté : {output_path}")
 
 

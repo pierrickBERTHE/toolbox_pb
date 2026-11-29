@@ -95,6 +95,7 @@ def remove_image_background(
             result.save(output_path, format="PNG", pnginfo=png_info)
         else:
             result.save(output_path, format="PNG")
+        preserve_file_modification_time(input_path, output_path)
 
     # Handle errors
     except (OSError, ValueError, RuntimeError) as exc:
