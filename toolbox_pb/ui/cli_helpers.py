@@ -1,9 +1,11 @@
 """Terminal-only input helpers used by the CLI interface."""
 
-from toolbox_pb.core.config_global import AppConfig
+from toolbox_pb.core.config_global import AppConfig, VIDEO_RESIZE_PRESETS
 from toolbox_pb.core.image.main_image import image_defilor
+from toolbox_pb.core.video.func_video import validate_resize_dimensions
 from toolbox_pb.core.video.main_video import (
     video_audio_decalator,
+    video_resizor,
     video_rotator,
 )
 from toolbox_pb.core.web.main_web import (
@@ -58,6 +60,32 @@ def run_video_rotator_interactive(cfg: AppConfig) -> bool:
             return video_rotator(cfg, angle)
         except ValueError as exc:
             print(f"Angle invalide : {exc}")
+
+
+def run_video_resizor_interactive(cfg: AppConfig) -> bool | None:
+    """Select a preset or enter the desired width and height."""
+    presets = list(VIDEO_RESIZE_PRESETS.items())
+    for index, (label, _) in enumerate(presets, start=1):
+        print(f"{index}. {label}")
+    custom = str(len(presets) + 1)
+    print(f"{custom}. Personnalisé")
+    choices = {str(index): size for index, (_, size) in enumerate(presets, 1)}
+    while True:
+        answer = input("Résolution (ou q pour annuler) : ").strip()
+        if answer.casefold() == "q":
+            return None
+        if answer in choices:
+            return video_resizor(cfg, *choices[answer])
+        if answer == custom:
+            width = input("Largeur (px) : ")
+            height = input("Hauteur (px) : ")
+            try:
+                dimensions = validate_resize_dimensions(width, height)
+            except ValueError as exc:
+                print(exc)
+                continue
+            return video_resizor(cfg, *dimensions)
+        print("Choix invalide.")
 
 
 def run_youtube_downloader_interactive(cfg: AppConfig) -> bool | None:
