@@ -1,5 +1,6 @@
 """Unit tests for video_srt_date_filtrator."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -104,6 +105,8 @@ def test_filters_extracted_srt_in_place(fake_config):
         "2\n00:00:02,000 --> 00:00:03,000\n01/02/2020\n",
         encoding="utf-8",
     )
+    os.utime(extracted_srt, (1_600_000_000, 1_600_000_000))
+    original_mtime = extracted_srt.stat().st_mtime_ns
 
     assert (
         video_srt_date_filtrator(
@@ -116,3 +119,4 @@ def test_filters_extracted_srt_in_place(fake_config):
     )
 
     assert extracted_srt.read_text(encoding="utf-8").count("01/02/2020") == 1
+    assert extracted_srt.stat().st_mtime_ns == original_mtime

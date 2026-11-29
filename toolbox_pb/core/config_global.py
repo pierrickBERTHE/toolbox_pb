@@ -100,6 +100,14 @@ CODEC_VIDEO_LIST = ["libx264", "libx265", "h264_amf", "hevc_amf"]
 CODEC_VIDEO = CODEC_VIDEO_LIST[1]
 CODEC_AUDIO = "aac"
 
+# Dimensions de sortie proposées par Video_resizor (largeur, hauteur).
+VIDEO_RESIZE_PRESETS = {
+    "HD (1280 × 720)": (1280, 720),
+    "Full HD (1920 × 1080)": (1920, 1080),
+    "QHD (2560 × 1440)": (2560, 1440),
+    "4K UHD (3840 × 2160)": (3840, 2160),
+}
+
 # Audio compressor
 AUDIO_COMPRESSOR_MP3_BITRATE_KBPS = 160
 

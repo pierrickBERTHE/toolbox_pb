@@ -661,6 +661,7 @@ def convert_srt_to_ass(
     output_path.write_text(
         header + "\n".join(dialogues) + "\n", encoding="utf-8"
     )
+    preserve_file_modification_time(srt_path, output_path)
 
 
 def integrate_ass_hard_ffmpeg(
@@ -705,6 +706,8 @@ def integrate_ass_hard_ffmpeg(
         duration=probe_video_duration(input_video),
         desc=f"Incrustation ASS : {input_video.name}",
     )
+    if output_video.is_file():
+        preserve_file_modification_time(input_video, output_video)
 
 
 def extract_dates_from_subtitle_text(text: str) -> list[str]:
@@ -1276,7 +1279,7 @@ def format_duration_hms(duration_sec) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
-def get_all_metadata(video_path: Path) -> dict:
+def get_all_metadata(video_path: Path, *, timeout: float | None = None) -> dict:
     """
     Keep all metadata from FFprobe as a dict.
     """
@@ -1305,6 +1308,7 @@ def get_all_metadata(video_path: Path) -> dict:
             check=True,
             encoding="utf-8",
             errors="replace",
+            timeout=timeout,
         )
 
     # Handle errors
@@ -1830,6 +1834,8 @@ def shift_audio_no_reencode(
 
     # Execute FFmpeg command
     subprocess.run(cmd, check=True)
+    if Path(output_video).is_file():
+        preserve_file_modification_time(Path(input_video), Path(output_video))
 
 
 def load_boost_csv(csv_path: str) -> list[AudioBoost]:
@@ -1906,6 +1912,8 @@ def apply_audio_boosts_ffmpeg(
     if processing_comment:
         cmd[-1:-1] = ["-metadata", f"comment={processing_comment}"]
     subprocess.run(cmd, check=True)
+    if Path(output_video).is_file():
+        preserve_file_modification_time(Path(input_video), Path(output_video))
 
 
 def apply_video_srt_ffmpeg(
@@ -1952,6 +1960,8 @@ def apply_video_srt_ffmpeg(
             emit(f"⚠️ FFmpeg stderr:\n{result.stderr}")
             raise subprocess.CalledProcessError(result.returncode, cmd)
 
+        if Path(output_video).is_file():
+            preserve_file_modification_time(Path(input_video), Path(output_video))
         emit(f"✅ Sous-titres ajoutés : {output_video}\n")
 
     # Handle errors and print FFmpeg output for debugging
@@ -2038,6 +2048,9 @@ def extract_video_srt_ffmpeg(
             emit(f"⚠️ FFmpeg stderr:\n{result.stderr}")
             raise subprocess.CalledProcessError(result.returncode, cmd)
 
+        for output_path in (Path(output_video), Path(srt_output_path)):
+            if output_path.is_file():
+                preserve_file_modification_time(Path(input_video), output_path)
         emit(f"✅ Sous-titres extraits : {srt_output_path}")
         emit(f"✅ Vidéo sans sous-titres : {output_video}\n")
 
@@ -2349,6 +2362,59 @@ def rotate_video_ffmpeg(
         command.extend(["-metadata", f"comment={processing_comment}"])
     command.append(str(output_video))
     _run_ffmpeg_with_progress(command, duration, input_video.name)
+    if output_video.is_file():
+        preserve_file_modification_time(input_video, output_video)
+
+
+def validate_resize_dimensions(
+    width: int | str, height: int | str
+) -> tuple[int, int]:
+    """Validate even dimensions for common 4:2:0 encoders."""
+    dimensions = []
+    for value in (width, height):
+        candidate = str(value).strip()
+        if re.fullmatch(r"[0-9]+", candidate):
+            dimension = int(candidate)
+            if dimension >= 2 and dimension % 2 == 0:
+                dimensions.append(dimension)
+                continue
+        raise ValueError(
+            "La largeur et la hauteur doivent être des entiers pairs "
+            "d’au moins 2 pixels."
+        )
+    return dimensions[0], dimensions[1]
+
+
+def resize_video_ffmpeg(
+    input_video: Path,
+    output_video: Path,
+    width: int,
+    height: int,
+    codec_video: str,
+    processing_comment: str,
+) -> None:
+    """Fit the display aspect ratio inside an exact, square-pixel frame."""
+    frame_filter = (
+        f"scale=w='max(2,2*trunc(min({width},{height}*dar)/2))'"
+        f":h='max(2,2*trunc(min({height},{width}/dar)/2))':flags=lanczos,"
+        f"setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+    )
+    duration = probe_video_duration(input_video)
+    with tempfile.TemporaryDirectory(dir=output_video.parent) as temp_dir:
+        temporary_output = Path(temp_dir) / output_video.name
+        command = [
+            "ffmpeg", "-y", "-i", str(input_video),
+            "-map", "0:V", "-map", "0:a?", "-map", "0:s?",
+            "-vf", frame_filter,
+            "-c:v", codec_video, "-c:a", "copy", "-c:s", "copy",
+            "-map_metadata", "0",
+            "-metadata", f"comment={processing_comment}",
+            "-progress", "pipe:1", "-hide_banner", "-loglevel", "error",
+            str(temporary_output),
+        ]
+        _run_ffmpeg_with_progress(command, duration, input_video.name)
+        preserve_file_modification_time(input_video, temporary_output)
+        temporary_output.replace(output_video)
 
 
 def probe_stream_durations(

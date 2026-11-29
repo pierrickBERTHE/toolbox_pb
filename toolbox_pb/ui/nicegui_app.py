@@ -10,28 +10,32 @@ from __future__ import annotations
 from base64 import b64encode
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 import io
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import perf_counter
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from nicegui import app, ui
+from nicegui import app, run, ui
 from nicegui.client import Client
 from dotenv import dotenv_values
+from PIL import Image
 
 import toolbox_pb.core.func_global as func_global_module
 from toolbox_pb.core.audio.main_audio import audio_compressor
@@ -45,6 +49,7 @@ from toolbox_pb.core.config_global import (
     AppConfig,
     IMAGE_EXAMPLE_DIR,
     PROJECT_DIR,
+    VIDEO_RESIZE_PRESETS,
 )
 from toolbox_pb.core.events import configure_file_logging, use_message_sink
 from toolbox_pb.core.file.main_file import (
@@ -64,13 +69,19 @@ from toolbox_pb.core.pdf.main_pdf import (
     pdf_page_alternator,
 )
 from toolbox_pb.core.progress import use_progress_factory
-from toolbox_pb.core.video.func_video import find_files_by_extensions
+from toolbox_pb.core.video.func_video import (
+    find_files_by_extensions,
+    get_all_metadata,
+    probe_video_dimensions,
+    validate_resize_dimensions,
+)
 from toolbox_pb.core.video.main_video import (
     image_diapo_video_creator,
     video_ass_hard_integrator,
     video_assemblor,
     video_audio_decalator,
     video_encodor,
+    video_resizor,
     video_rotator,
     video_srt_date_filtrator,
     video_srt_extractor,
@@ -326,6 +337,16 @@ TOOLS: tuple[ToolSpec, ...] = (
         (90, 180, 270),
         before_image=IMAGE_EXAMPLE_DIR / "video_rotator_before.gif",
         after_image=IMAGE_EXAMPLE_DIR / "video_rotator_after_video.gif",
+    ),
+    ToolSpec(
+        "Vidéo",
+        "video_resizor",
+        "video_resizor",
+        "Redimensionne les vidéos du dossier INPUT. Des bandes noires "
+        "complètent la trame si ses proportions diffèrent de la source.",
+        "`film.mp4` — 4K UHD",
+        "`film_1920x1080.mp4` — Full HD",
+        lambda c, v: video_resizor(c, *v),
     ),
     ToolSpec(
         "Image",
@@ -795,15 +816,110 @@ def _recent_folder_entries(folder: Path, limit: int = 5) -> list[Path]:
     """Return recent visible entries, keeping the project marker hidden."""
     if not folder.is_dir():
         return []
-    return sorted(
+    entries = []
+    for path in folder.iterdir():
+        if path.name.casefold() == ".gitkeep":
+            continue
+        try:
+            entries.append((path.stat().st_mtime, path))
+        except FileNotFoundError:
+            continue
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    return [path for _, path in entries[:limit]]
+
+
+@lru_cache(maxsize=128)
+def _workspace_file_details(path: Path, file_stat: os.stat_result) -> str:
+    """Describe a file, reusing the result while its filesystem state matches."""
+    details = [func_global_module.format_bytes(file_stat.st_size)]
+    suffix = path.suffix.lower()
+    try:
+        if suffix in APP_CONFIG.INPUT_ACCEPTED_IMAGE_FILES:
+            with Image.open(path) as image:
+                width, height = image.size
+                if image.getexif().get(274) in {5, 6, 7, 8}:
+                    width, height = height, width
+                details.append(f"{width} × {height} px")
+                if image.format:
+                    details.append(image.format)
+        elif suffix in (
+            *APP_CONFIG.INPUT_ACCEPTED_VIDEO_FILES,
+            *APP_CONFIG.INPUT_ACCEPTED_AUDIO_FILES,
+        ):
+            details.extend(_workspace_av_details(get_all_metadata(path, timeout=3)))
+    except (OSError, RuntimeError, ValueError, SyntaxError, subprocess.TimeoutExpired):
+        # Incomplete output and unreadable files still have a useful size.
+        pass
+    return " · ".join(details)
+
+
+def _workspace_av_details(metadata: dict) -> list[str]:
+    streams = metadata.get("streams", [])
+    video = next(
         (
-            path
-            for path in folder.iterdir()
-            if path.name.casefold() != ".gitkeep"
+            stream for stream in streams
+            if stream.get("codec_type") == "video"
+            and not stream.get("disposition", {}).get("attached_pic")
         ),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )[:limit]
+        {},
+    )
+    audio = next(
+        (stream for stream in streams if stream.get("codec_type") == "audio"),
+        {},
+    )
+    details = []
+    if video.get("width") and video.get("height"):
+        details.append(f"{video['width']} × {video['height']} px")
+    try:
+        fps = float(Fraction(video.get("avg_frame_rate") or "0"))
+    except (ValueError, ZeroDivisionError, OverflowError):
+        fps = 0
+    if fps > 0:
+        fps_label = f"{fps:.2f}".rstrip("0").rstrip(".")
+        details.append(f"{fps_label} i/s")
+    try:
+        seconds = float(metadata.get("format", {}).get("duration", 0))
+        if seconds > 0:
+            details.append(str(timedelta(seconds=max(1, round(seconds)))))
+    except (ValueError, TypeError, OverflowError):
+        pass
+    if video.get("codec_name"):
+        details.append(video["codec_name"].upper())
+    if audio.get("codec_name"):
+        details.append(audio["codec_name"].upper())
+    if not video:
+        if audio.get("sample_rate"):
+            details.append(f"{audio['sample_rate']} Hz")
+        if audio.get("channels"):
+            channels = audio["channels"]
+            unit = "canal" if channels == 1 else "canaux"
+            details.append(f"{channels} {unit}")
+    return details
+
+
+def _workspace_folder_preview(
+    folder: Path,
+) -> tuple[int, list[tuple[Path, os.stat_result, str]]]:
+    try:
+        count = sum(
+            path.name.casefold() != ".gitkeep" for path in folder.iterdir()
+        )
+        entries = _recent_folder_entries(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return 0, []
+    rows = []
+    for entry in entries:
+        try:
+            file_stat = entry.stat()
+        except FileNotFoundError:
+            continue
+        details = (
+            _workspace_file_details(entry, file_stat)
+            if stat.S_ISREG(file_stat.st_mode)
+            else ""
+        )
+        rows.append((entry, file_stat, details))
+    return count, rows
 
 
 async def _save_uploaded_file(upload_file: Any, destination: Path) -> None:
@@ -1117,6 +1233,260 @@ def _tool_icon(spec: ToolSpec) -> str | None:
     return str(path) if path.is_file() else None
 
 
+def _render_resize_example(*, resized: bool) -> None:
+    """Compare a 4K UHD frame with a Full HD frame at the same scale."""
+    width, height = (1920, 1080) if resized else (3840, 2160)
+    pixels = f"{width * height:,}".replace(",", " ")
+    width_label = f"{width:,} px".replace(",", " ")
+    height_label = f"{height:,} px".replace(",", " ")
+    with ui.column().classes(
+        "w-full max-w-xs self-center items-center gap-2 mt-3 pr-8"
+    ):
+        with ui.element("div").classes("w-full grid place-items-center mb-2").style(
+            "aspect-ratio: 16 / 10"
+        ):
+            with ui.element("div").classes("relative").style(
+                f"width: {width / 3840:.0%}"
+            ):
+                ui.image(
+                    str(IMAGE_EXAMPLE_DIR / "image_reductor_after.jpg")
+                ).props("ratio=1.7777777778 fit=cover").classes(
+                    "w-full rounded-sm ring-1 ring-slate-400"
+                )
+                ui.label(width_label).classes(
+                    "absolute top-full left-0 w-full mt-1 border-t "
+                    "border-slate-400 text-center text-xs whitespace-nowrap "
+                    "text-slate-700"
+                )
+                ui.label(height_label).classes(
+                    "absolute top-0 left-full h-full ml-1 border-l "
+                    "border-slate-400 text-center text-xs whitespace-nowrap "
+                    "text-slate-700"
+                ).style("writing-mode: vertical-rl")
+        ui.label(f"{pixels} pixels par image").classes(
+            "text-center text-sm font-semibold text-slate-700"
+        )
+        if resized:
+            ui.label("6 220 800 pixels en moins par image (−75 %).").classes(
+                "text-center text-sm font-semibold text-emerald-900"
+            )
+            ui.label(
+                "Le gain de stockage est mesuré après l’encodage."
+            ).classes("text-center text-xs text-slate-600")
+
+
+def _scan_resize_inputs(
+    config: AppConfig,
+) -> list[tuple[str, int | None, tuple[int, int] | None]]:
+    """Read file sizes and frame metadata without decoding the videos."""
+    files = []
+    for path in find_files_by_extensions(
+        config.INPUT_DIR, config.INPUT_ACCEPTED_VIDEO_FILES
+    ):
+        name = path.relative_to(config.INPUT_DIR).as_posix()
+        try:
+            size = path.stat().st_size
+        except OSError:
+            files.append((name, None, None))
+            continue
+        try:
+            dimensions = probe_video_dimensions(path)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            dimensions = None
+        files.append((name, size, dimensions))
+    return files
+
+
+def _build_resize_preview(
+    config: AppConfig, launch: Callable[[tuple[int, int]], bool | None]
+) -> Callable[[], Awaitable[None]]:
+    """Build the resolution picker and file-by-file estimate dialog."""
+    files = []
+    loading = False
+    format_bytes = _format_resize_bytes
+    with ui.dialog() as dialog, ui.card().style(
+        "width: 980px; max-width: 95vw"
+    ).classes("gap-3"):
+        ui.label("Video_resizor · Aperçu d’INPUT").classes("text-lg font-bold")
+        preset = ui.select(
+            [*VIDEO_RESIZE_PRESETS, "Personnalisé"],
+            value="Full HD (1920 × 1080)",
+            label="Résolution de sortie",
+        ).classes("w-full")
+        with ui.row().classes("w-full") as custom:
+            width = ui.input("Largeur (px)").props("inputmode=numeric")
+            height = ui.input("Hauteur (px)").props("inputmode=numeric")
+        custom.bind_visibility_from(
+            preset, "value", lambda value: value == "Personnalisé"
+        )
+        columns = [
+            {"name": key, "field": key, "label": label, "align": "left"}
+            for key, label in (
+                ("name", "Fichier dans INPUT"),
+                ("source", "Trame source"),
+                ("target", "Trame de sortie"),
+                ("pixels", "Variation des pixels"),
+                ("size", "Poids actuel"),
+                ("estimate", "Poids estimé"),
+                ("saving", "Gain estimé"),
+            )
+        ]
+        table = ui.table(columns=columns, rows=[], row_key="name").classes(
+            "w-full"
+        ).props("dense wrap-cells hide-no-data")
+        table.add_slot("body-cell-source", """
+            <q-td :props="props"><span class="resize-frame">{{ props.value }}</span></q-td>
+        """)
+        table.add_slot("body-cell-target", """
+            <q-td :props="props"><span class="resize-frame">{{ props.value }}</span></q-td>
+        """)
+        table.add_slot("body-cell-size", """
+            <q-td :props="props"><span class="resize-weight">{{ props.value }}</span></q-td>
+        """)
+        table.add_slot("body-cell-estimate", """
+            <q-td :props="props"><span class="resize-weight">{{ props.value }}</span></q-td>
+        """)
+        for column in ("pixels", "saving"):
+            table.add_slot(f"body-cell-{column}", """
+                <q-td :props="props">
+                  <span class="resize-change" :class="props.row.change_class">
+                    {{ props.value }}
+                  </span>
+                </q-td>
+            """)
+        ui.add_head_html("""
+            <style>
+            .resize-frame, .resize-weight, .resize-change {
+                display: inline-block; border-radius: 6px;
+                padding: 4px 7px; font-weight: 600;
+            }
+            .resize-frame { background: #dbeafe; color: #1e3a8a; }
+            .resize-weight { background: #ede9fe; color: #4c1d95; }
+            .resize-change { background: #e5e7eb; color: #374151; }
+            .resize-change.reduction { background: #dcfce7; color: #166534; }
+            .resize-change.increase { background: #fee2e2; color: #991b1b; }
+            </style>
+        """)
+        summary = ui.label().classes("font-semibold")
+        ui.label(
+            "Le poids estimé varie au prorata du nombre de pixels. "
+            "Le gain réel dépend de l’encodage et des pistes audio."
+        ).classes("text-sm text-slate-500")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Fermer", on_click=dialog.close).props("flat")
+            confirm = ui.button("Lancer le redimensionnement", icon="play_arrow")
+
+    def dimensions() -> tuple[int, int]:
+        return VIDEO_RESIZE_PRESETS.get(preset.value) or (
+            validate_resize_dimensions(width.value, height.value)
+        )
+
+    def refresh() -> None:
+        try:
+            target = dimensions()
+        except ValueError:
+            target = None
+        rows = []
+        total_source = total_estimate = estimated_count = 0
+        for name, size, source in files:
+            row = {
+                "name": name,
+                "source": f"{source[0]} × {source[1]}" if source else "Indisponible",
+                "target": f"{target[0]} × {target[1]}" if target else "—",
+                "size": format_bytes(size) if size is not None else "—",
+                "pixels": "—",
+                "estimate": "—",
+                "saving": "—",
+                "change_class": "",
+            }
+            if source and target:
+                ratio = (target[0] * target[1]) / (source[0] * source[1])
+                row["change_class"] = (
+                    "reduction" if ratio < 1 else "increase" if ratio > 1 else ""
+                )
+                row["pixels"] = f"{100 * (ratio - 1):+.1f} %"
+                if size:
+                    estimate = round(size * ratio)
+                    row["estimate"] = format_bytes(estimate)
+                    row["saving"] = _resize_saving_label(size, estimate)
+                    total_source += size
+                    total_estimate += estimate
+                    estimated_count += 1
+            rows.append(row)
+        table.rows = rows
+        if loading:
+            summary.set_text("Lecture des vidéos d’INPUT…")
+        elif not files:
+            summary.set_text("Aucune vidéo compatible dans INPUT.")
+        elif target is None:
+            summary.set_text("Saisissez une largeur et une hauteur paires.")
+        elif not estimated_count:
+            summary.set_text("Aucune estimation disponible pour ces fichiers.")
+        else:
+            summary.set_text(
+                f"Total estimé sur {estimated_count}/{len(files)} vidéo(s) · "
+                f"{format_bytes(total_source)} → {format_bytes(total_estimate)} · "
+                f"{_resize_saving_label(total_source, total_estimate)}"
+            )
+        confirm.set_enabled(not loading and bool(files) and target is not None)
+
+    async def open_preview() -> None:
+        nonlocal loading, files
+        dialog.open()
+        if loading:
+            return
+        loading, files = True, []
+        refresh()
+        try:
+            files = await run.io_bound(_scan_resize_inputs, config) or []
+        except OSError as exc:
+            ui.notify(f"Lecture d’INPUT impossible · {exc}", type="negative")
+        finally:
+            loading = False
+            refresh()
+
+    def confirm_resize() -> None:
+        if loading or not files:
+            return
+        try:
+            target = dimensions()
+        except ValueError as exc:
+            ui.notify(str(exc), type="warning")
+            return
+        if launch(target):
+            dialog.close()
+
+    for control in (preset, width, height):
+        control.on_value_change(refresh)
+    confirm.on_click(confirm_resize)
+    return open_preview
+
+
+def _format_resize_bytes(size: int) -> str:
+    """Format preview sizes with one decimal place."""
+    for threshold, unit in (
+        (1_000_000_000, "Go"),
+        (1_000_000, "Mo"),
+        (1_000, "Ko"),
+    ):
+        if size >= threshold:
+            return f"{size / threshold:.1f}".replace(".", ",") + f" {unit}"
+    return f"{size} octets"
+
+
+def _resize_saving_label(source: int, estimate: int) -> str:
+    difference = source - estimate
+    percent = abs(difference) / source * 100
+    if difference < 0:
+        direction = "en plus"
+    elif difference > 0:
+        direction = "économisés"
+    else:
+        return "0 % de variation"
+    percentage = f"{percent:.1f}".replace(".", ",")
+    return f"{_format_resize_bytes(abs(difference))} {direction} ({percentage} %)"
+
+
 @ui.page("/", title="toolbox_pb", dark=True)
 def toolbox_page() -> None:
     """Render the complete NiceGUI workspace, navigation, and tool cards."""
@@ -1245,10 +1615,10 @@ def toolbox_page() -> None:
             """Save an uploaded source file into the INPUT workspace."""
             destination = APP_CONFIG.INPUT_DIR / event.file.name
             await _save_uploaded_file(event.file, destination)
-            refresh_workspace()
             ui.notify(
                 f"{event.file.name} importé dans INPUT.", type="positive"
             )
+            await refresh_workspace()
 
         with ui.expansion("Diagnostic et session", icon="settings").classes(
             "drawer-settings w-full mt-4 text-slate-200"
@@ -1423,10 +1793,21 @@ def toolbox_page() -> None:
                     ).classes("text-xs text-indigo-100")
 
         workspace_previews: dict[str, Any] = {}
+        workspace_snapshots = {}
+        workspace_refreshing = False
 
-        def refresh_workspace() -> None:
-            """Refresh the lightweight previews for INPUT and OUTPUT folders."""
-            # Rebuild only the lightweight previews; tool cards stay untouched.
+        async def refresh_workspace() -> None:
+            """Read media metadata off the UI thread and update changed lists."""
+            nonlocal workspace_refreshing
+            if workspace_refreshing:
+                return
+            workspace_refreshing = True
+            try:
+                await refresh_workspace_lists()
+            finally:
+                workspace_refreshing = False
+
+        async def refresh_workspace_lists() -> None:
             for label, folder, accent in (
                 ("INPUT", APP_CONFIG.INPUT_DIR, "text-sky-600"),
                 ("OUTPUT", APP_CONFIG.OUTPUT_DIR, "text-emerald-600"),
@@ -1434,18 +1815,16 @@ def toolbox_page() -> None:
                 preview = workspace_previews.get(label)
                 if preview is None:
                     continue
-                entries = _recent_folder_entries(folder)
+                try:
+                    snapshot = await run.io_bound(_workspace_folder_preview, folder)
+                except OSError:
+                    continue
+                if snapshot is None or snapshot == workspace_snapshots.get(label):
+                    continue
+                workspace_snapshots[label] = snapshot
+                visible_count, entries = snapshot
                 preview.clear()
                 with preview:
-                    visible_count = (
-                        sum(
-                            1
-                            for path in folder.iterdir()
-                            if path.name.casefold() != ".gitkeep"
-                        )
-                        if folder.is_dir()
-                        else 0
-                    )
                     ui.label(
                         f"{visible_count} élément(s) · aperçu des 5 plus récents"
                     ).classes("text-xs text-slate-400 mb-2")
@@ -1453,22 +1832,26 @@ def toolbox_page() -> None:
                         ui.label("Le dossier est vide.").classes(
                             "text-sm text-slate-400 italic py-3"
                         )
-                    for entry in entries:
+                    for entry, file_stat, details in entries:
                         modified = datetime.fromtimestamp(
-                            entry.stat().st_mtime
+                            file_stat.st_mtime
                         ).strftime("%d/%m/%Y %H:%M")
-                        with ui.row().classes(
-                            "w-full items-center gap-2 py-1"
-                        ):
-                            ui.icon(
-                                "folder" if entry.is_dir() else "description"
-                            ).classes(accent)
-                            ui.label(entry.name).classes(
-                                "text-sm text-slate-200 grow truncate"
-                            )
-                            ui.label(modified).classes(
-                                "text-xs text-slate-500"
-                            )
+                        with ui.column().classes("w-full gap-0 py-1"):
+                            with ui.row().classes("w-full items-center gap-2"):
+                                ui.icon(
+                                    "folder" if stat.S_ISDIR(file_stat.st_mode)
+                                    else "description"
+                                ).classes(accent)
+                                ui.label(entry.name).classes(
+                                    "text-sm text-slate-200 grow min-w-0 truncate"
+                                ).tooltip(entry.name)
+                                ui.label(modified).classes(
+                                    "text-xs text-slate-500"
+                                )
+                            if details:
+                                ui.label(details).classes(
+                                    "w-full pl-6 text-xs text-slate-400 break-words"
+                                )
 
         def confirm_clear(folder: Path, label: str) -> None:
             """Ask for confirmation before deleting a workspace folder's content."""
@@ -1485,7 +1868,7 @@ def toolbox_page() -> None:
                     "Le dossier lui-même sera conservé."
                 ).classes("text-slate-500")
 
-                def clear_confirmed() -> None:
+                async def clear_confirmed() -> None:
                     """Clear the selected workspace folder after confirmation."""
                     try:
                         count = _clear_folder_content(folder)
@@ -1495,12 +1878,12 @@ def toolbox_page() -> None:
                             type="negative",
                         )
                     else:
-                        refresh_workspace()
                         ui.notify(
                             f"{label} vidé ({count} élément(s)).",
                             type="positive",
                         )
                     dialog.close()
+                    await refresh_workspace()
 
                 with ui.row().classes("w-full justify-end gap-2 mt-4"):
                     ui.button("Annuler", on_click=dialog.close).props(
@@ -1718,9 +2101,12 @@ def toolbox_page() -> None:
                                 ),
                             )
                     with ui.row().classes("w-full gap-4 flex-wrap"):
+                        example_card_style = (
+                            "flex: 1 1 13rem" if spec.key == "video_resizor" else ""
+                        )
                         with ui.card().classes(
                             "before-card flex-1 min-w-64 bg-slate-50"
-                        ):
+                        ).style(example_card_style):
                             ui.label("Avant").classes(
                                 "text-lg font-bold tracking-tight text-slate-800 "
                                 "border-b-2 border-slate-300 pb-2 mt-2"
@@ -1738,6 +2124,8 @@ def toolbox_page() -> None:
                                 ui.label("Date française et lisible").classes(
                                     "mt-2 text-sm text-slate-600"
                                 )
+                            elif spec.key == "video_resizor":
+                                _render_resize_example(resized=False)
                             elif (
                                 spec.before_image
                                 and spec.before_image.is_file()
@@ -1781,7 +2169,7 @@ def toolbox_page() -> None:
                                 )
                         with ui.card().classes(
                             "after-card flex-1 min-w-64 bg-emerald-50"
-                        ):
+                        ).style(example_card_style):
                             ui.label("Après").classes(
                                 "text-lg font-bold tracking-tight text-emerald-900 "
                                 "border-b-2 border-emerald-400 pb-2 mt-2"
@@ -1799,6 +2187,8 @@ def toolbox_page() -> None:
                                 ui.label(
                                     "Date renommée au format AAMMJJ"
                                 ).classes("mt-2 text-sm text-emerald-900")
+                            elif spec.key == "video_resizor":
+                                _render_resize_example(resized=True)
                             elif (
                                 spec.after_image and spec.after_image.is_file()
                             ):
@@ -1909,8 +2299,11 @@ def toolbox_page() -> None:
                             )
 
                     def launch(
-                        _: ToolSpec = spec, control: Any = value
-                    ) -> None:
+                        _: ToolSpec = spec,
+                        control: Any = value,
+                        *,
+                        argument: Any = None,
+                    ) -> bool | None:
                         """Validate card input and start the corresponding background job."""
                         if job.active:
                             ui.notify(
@@ -1918,9 +2311,8 @@ def toolbox_page() -> None:
                                 type="warning",
                             )
                             return
-                        argument = (
-                            control.value if control is not None else None
-                        )
+                        if control is not None:
+                            argument = control.value
                         if _.required and not str(argument or "").strip():
                             ui.notify(
                                 f"Renseignez « {_.input_label} ». ",
@@ -1978,17 +2370,38 @@ def toolbox_page() -> None:
                         global_progress_percent.set_text(
                             "0 % · écoulé : 00:00"
                         )
+                        console.value = ""
+                        console.update()
                         active_panel.classes(remove="hidden")
+                        if _.key == "video_resizor":
+                            ui.run_javascript(
+                                "setTimeout(() => document.getElementById("
+                                f"'c{active_panel.id}')?.scrollIntoView("
+                                "{behavior: 'smooth', block: 'start'}), 200)"
+                            )
                         ui.notify(f"{_.title} démarré.", type="positive")
+                        return True
 
-                    ui.button(
-                        f"Lancer {spec.title}",
-                        icon="play_arrow",
-                        on_click=launch,
-                        color="primary",
-                    ).props("unelevated no-caps").classes(
-                        "rounded-xl px-5 self-start"
-                    )
+                    if spec.key == "video_resizor":
+                        open_preview = _build_resize_preview(
+                            APP_CONFIG,
+                            lambda dimensions: launch(argument=dimensions),
+                        )
+
+                        ui.button(
+                            "Voir l’aperçu et choisir la résolution",
+                            icon="aspect_ratio",
+                            on_click=open_preview,
+                        ).props("unelevated no-caps").classes("self-start")
+                    else:
+                        ui.button(
+                            f"Lancer {spec.title}",
+                            icon="play_arrow",
+                            on_click=launch,
+                            color="primary",
+                        ).props("unelevated no-caps").classes(
+                            "rounded-xl px-5 self-start"
+                        )
 
         def refresh_job() -> None:
             """Apply queued worker updates from the UI thread."""
@@ -2157,7 +2570,6 @@ def toolbox_page() -> None:
             ).props("flat no-caps align=left").classes(
                 "w-full justify-start text-slate-200 hover:bg-white/10 rounded-lg"
             ).tooltip("Ouvrir le dossier data/segment")
-        refresh_workspace()
         ui.timer(0.5, refresh_job)
         ui.timer(2.0, refresh_workspace)
         render_category("Vidéo")
@@ -2193,6 +2605,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         # The desktop launcher stops shortly after the last page disconnects.
         # Other deployments retain the longer timeout for network interruptions.
         reconnect_timeout=1.0 if close_with_browser else 120.0,
+        host=os.environ.get("TOOLBOX_HOST", "127.0.0.1"),
         port=int(os.environ.get("TOOLBOX_PORT", "8080")),
         uvicorn_reload_dirs=str(PROJECT_DIR) if reload_enabled else None,
         cache_control_directives="no-store",

@@ -288,6 +288,7 @@ def image_defilor(cfg: AppConfig, extra_args: str | None = None) -> bool:
                         output_path=output_path,
                         params=params,
                         height_is_explicit=height_is_explicit,
+                        timestamp_source=input_file,
                     )
             is_empty_folder = False
 
@@ -299,6 +300,7 @@ def _generate_defilor_video(
     output_path,
     params,
     height_is_explicit: bool,
+    timestamp_source: Path | None = None,
 ) -> None:
     """
     Generate one defilor video from an image path, unless it already exists.
@@ -327,3 +329,7 @@ def _generate_defilor_video(
             input_file, "image_defilor", image_codec=params.codec
         ),
     )
+    if output_path.is_file():
+        func_glob.preserve_file_modification_time(
+            timestamp_source or input_file, output_path
+        )

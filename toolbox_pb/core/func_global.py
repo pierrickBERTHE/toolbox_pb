@@ -305,15 +305,14 @@ def _read_video_comment(video_path: Path) -> str | None:
     ]
     try:
         result = subprocess.run(
-            command, capture_output=True, text=True, check=True
+            command, capture_output=True, encoding="utf-8", check=True
         )
     except (FileNotFoundError, subprocess.CalledProcessError):
         return None
-    return (
-        json.loads(result.stdout)
-        .get("format", {})
-        .get("tags", {})
-        .get("comment")
+    tags = json.loads(result.stdout).get("format", {}).get("tags", {})
+    return next(
+        (value for key, value in tags.items() if key.casefold() == "comment"),
+        None,
     )
 
 

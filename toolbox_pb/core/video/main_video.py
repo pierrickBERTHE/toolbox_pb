@@ -609,6 +609,78 @@ def video_rotator(cfg: AppConfig, angle: int | str | None = None) -> bool:
 
 
 @func_glob.measure_time
+def video_resizor(cfg: AppConfig, width: int | str, height: int | str) -> bool:
+    """Resize all supported videos, preserving the INPUT folder structure."""
+    # check if width and height are valid integers
+    width, height = func_vid.validate_resize_dimensions(width, height)
+
+    # parse configuration and find all video files in the input directory
+    config = func_glob.parse_config(cfg)
+    video_files = func_vid.find_files_by_extensions(
+        config["input_dir"], config["accepted_file"]
+    )
+    emit(f"Video_resizor : trame de sortie {width} × {height} px")
+
+    # for each video file, resize it and save to the output directory
+    for input_file in progress(
+        video_files, desc="Progression totale", unit="vidéo", position=1
+    ):
+        output_subdir = func_glob.build_output_subdir_from_input(
+            input_file, config["input_dir"], config["output_dir"]
+        )
+        extension = input_file.suffix.lower()
+        if extension not in {".mp4", ".m4v", ".mov"}:
+            extension = ".mkv"
+        output_path = func_glob.build_output_path(
+            input_file, output_subdir, f"_{width}x{height}{extension}",
+            config["codec_v"],
+        )
+
+        # probe the source video dimensions and size, then resize it using FFmpeg
+        source_dimensions = func_vid.probe_video_dimensions(input_file)
+        source_bytes = input_file.stat().st_size
+        emit(f"Redimensionnement en cours : {input_file.name}")
+        func_vid.resize_video_ffmpeg(
+            input_file,
+            output_path,
+            width,
+            height,
+            config["codec_v"],
+            func_glob.build_video_processing_comment(
+                input_file,
+                f"video_resizor | Trame : {width} × {height} px",
+                config["codec_v"],
+            ),
+        )
+        # preserve the original file modification time for the output video
+        emit(f"{output_path.name} : {width} × {height} px")
+        if source_dimensions:
+            source_width, source_height = source_dimensions
+            before_pixels = source_width * source_height
+            after_pixels = width * height
+            pixel_change = after_pixels - before_pixels
+            before_label = f"{before_pixels:,}".replace(",", " ")
+            after_label = f"{after_pixels:,}".replace(",", " ")
+            change_label = f"{pixel_change:+,}".replace(",", " ")
+            emit(
+                f"Pixels par image : {before_label} → {after_label} "
+                f"({change_label} px, "
+                f"{100 * pixel_change / before_pixels:+.2f} %)"
+            )
+        output_bytes = output_path.stat().st_size
+
+        # Calculate and print the storage change percentage
+        if source_bytes:
+            storage_change = 100 * (output_bytes - source_bytes) / source_bytes
+            emit(
+                f"Stockage : {func_glob.format_bytes(source_bytes)} → "
+                f"{func_glob.format_bytes(output_bytes)} "
+                f"({storage_change:+.2f} % de variation du poids du fichier)"
+            )
+    return not video_files
+
+
+@func_glob.measure_time
 def video_srt_extractor(cfg: AppConfig) -> bool:
     """
     Extract SRT subtitles from video files in the input directory.
@@ -705,9 +777,15 @@ def video_srt_date_filtrator(
         else:
             filtered_subtitles = func_vid.filter_duplicate_srt_dates(subtitles)
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(
-                func_vid.format_srt_cues(filtered_subtitles), encoding="utf-8"
-            )
+            with tempfile.TemporaryDirectory(dir=output_path.parent) as temp_dir:
+                temporary_output = Path(temp_dir) / output_path.name
+                temporary_output.write_text(
+                    func_vid.format_srt_cues(filtered_subtitles), encoding="utf-8"
+                )
+                func_glob.preserve_file_modification_time(
+                    input_file, temporary_output
+                )
+                temporary_output.replace(output_path)
 
         # print statistics after filtering
         emit()

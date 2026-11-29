@@ -48,6 +48,7 @@ from toolbox_pb.ui.cli_helpers import (
     run_image_defilor_interactive,
     run_video_audio_decalator_interactive,
     run_video_rotator_interactive,
+    run_video_resizor_interactive,
     run_youtube_downloader_interactive,
 )
 from toolbox_pb.ui import reductor_workflow
@@ -113,28 +114,29 @@ def main(cfg: AppConfig):
     print("07. Vidéo_srt_date_filtrator")
     print("08. Vidéo_ass_hard_integrator")
     print("09. Vidéo_rotator")
+    print("10. Video_resizor")
     print("\n-- IMAGE --")
-    print("10. Image_defilor")
-    print("11. Image_reductor")
-    print("12. Image_diapo_video_creator")
-    print("13. Image_withoutbg")
+    print("11. Image_defilor")
+    print("12. Image_reductor")
+    print("13. Image_diapo_video_creator")
+    print("14. Image_withoutbg")
     print("\n-- AUDIO --")
-    print("14. Audio_compressor")
+    print("15. Audio_compressor")
     print("\n-- PDF --")
-    print("15. PDF_filigranor")
-    print("16. PDF_assemblor")
-    print("17. PDF_page_alternator")
+    print("16. PDF_filigranor")
+    print("17. PDF_assemblor")
+    print("18. PDF_page_alternator")
     print("\n-- FILE --")
-    print("18. File_timeline_sorter")
-    print("19. File_str_remover")
-    print("20. Folder_date_renammer")
-    print("21. Cache_nettoyor")
+    print("19. File_timeline_sorter")
+    print("20. File_str_remover")
+    print("21. Folder_date_renammer")
+    print("22. Cache_nettoyor")
     print("\n-- WEB --")
-    print("22. YouTube Downloader")
-    print("\n23. Quitter")
+    print("23. YouTube Downloader")
+    print("\n24. Quitter")
 
     # Get user choice
-    choix = input("\nSélectionnez une option (1-23) : ")
+    choix = input("\nSélectionnez une option (1-24) : ")
     # choix = "5"
 
     # Default value if selected action does not return a folder-state flag.
@@ -215,10 +217,17 @@ def main(cfg: AppConfig):
             is_empty_folder = run_video_rotator_interactive(cfg)
 
         case "10":
+            print("\nLancement du Video_resizor...")
+            result = run_video_resizor_interactive(cfg)
+            if result is None:
+                return
+            is_empty_folder = result
+
+        case "11":
             print("\nLancement du Image_defilor...")
             is_empty_folder = run_image_defilor_interactive(cfg)
 
-        case "11":
+        case "12":
             print("\nLancement du Image_reductor...")
             is_empty_folder = image_reductor(cfg)
             complementary_is_empty = (
@@ -233,30 +242,30 @@ def main(cfg: AppConfig):
             if complementary_is_empty is not None:
                 is_empty_folder = is_empty_folder and complementary_is_empty
 
-        case "12":
+        case "13":
             print("\nLancement du Image_diapo_video_creator...")
             is_empty_folder = image_diapo_video_creator(cfg)
 
-        case "13":
+        case "14":
             print("\nLancement du Image_withoutbg...")
             is_empty_folder = image_withoutbg(cfg)
 
-        case "14":
+        case "15":
             print("\nLancement du Audio_compressor...")
             is_empty_folder = audio_compressor(cfg)
 
-        case "15":
+        case "16":
             print("\nLancement du PDF_filigranor...")
             watermark_recipient = input(
                 "\nEntrez le nom du destinataire du filigrane: "
             ).strip()
             is_empty_folder = pdf_filigranor(cfg, watermark_recipient)
 
-        case "16":
+        case "17":
             print("\nLancement du PDF_assemblor...")
             is_empty_folder = pdf_assemblor(cfg)
 
-        case "17":
+        case "18":
             print("\nLancement du PDF_page_alternator...")
             while True:
                 try:
@@ -275,11 +284,11 @@ def main(cfg: AppConfig):
                     if answer.strip().lower() == "q":
                         return
 
-        case "18":
+        case "19":
             print("\nLancement du File_timeline_sorter...")
             is_empty_folder = file_timeline_sorter(cfg)
 
-        case "19":
+        case "20":
             print("\nLancement du File_str_remover...")
             string_to_remove = input(
                 "\nEntrez la chaîne à supprimer des noms de fichiers : "
@@ -289,23 +298,23 @@ def main(cfg: AppConfig):
                 return
             is_empty_folder = file_str_remover(cfg, string_to_remove)
 
-        case "20":
+        case "21":
             print("\nLancement du Folder_date_renammer...")
             is_empty_folder = folder_date_renammer(cfg)
 
-        case "21":
+        case "22":
             print("\nLancement du Cache_nettoyor...")
             cache_nettoyor()
             return
 
-        case "22":
+        case "23":
             print("\nLancement du YouTube Downloader...")
             youtube_result = run_youtube_downloader_interactive(cfg)
             if youtube_result is None:
                 return
             is_empty_folder = youtube_result
 
-        case "23":
+        case "24":
             print("Quitter l'application. Au revoir !")
             sys.exit(0)
 

@@ -468,8 +468,9 @@ def test_remove_image_background_writes_transparent_png(tmp_path):
     """It should delegate to the loaded model and write a PNG result."""
     source = tmp_path / "photo.jpg"
     source.touch()
+    os.utime(source, (1_600_000_000, 1_600_000_000))
     output = tmp_path / "result.png"
-    result = mock.Mock()
+    result = mock.Mock(wraps=Image.new("RGBA", (2, 2)))
     remover = mock.Mock()
     remover.remove_background.return_value = result
 
@@ -477,6 +478,7 @@ def test_remove_image_background_writes_transparent_png(tmp_path):
 
     remover.remove_background.assert_called_once_with(str(source))
     result.save.assert_called_once_with(output, format="PNG")
+    assert output.stat().st_mtime_ns == source.stat().st_mtime_ns
 
 
 def test_remove_image_background_requires_png_output(tmp_path):
