@@ -7,13 +7,16 @@ logic. Start it with ``poetry run python -m toolbox_pb.ui.nicegui_app``.
 
 from __future__ import annotations
 
+from base64 import b64encode
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field, replace
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 from typing import Any, Callable
 import io
+import json
 import os
 import re
 import shutil
@@ -21,8 +24,14 @@ import subprocess
 import traceback
 from datetime import datetime
 from time import perf_counter
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from uuid import uuid4
 
-from nicegui import ui
+from nicegui import app, ui
+from nicegui.client import Client
+from dotenv import dotenv_values
 
 import toolbox_pb.core.func_global as func_global_module
 from toolbox_pb.core.audio.main_audio import audio_compressor
@@ -102,15 +111,15 @@ NOTEPAD_PLUS_PLUS_PATHS = (
     / "Notepad++"
     / "notepad++.exe",
 )
+DOCKER_HUB_REPOSITORY = os.environ.get(
+    "TOOLBOX_DOCKER_REPOSITORY", "pierrickberthe/toolbox-pb"
+)
+DOCKER_REGISTRY_AUTH_URL = "https://auth.docker.io/token"
+DOCKER_REGISTRY_URL = "https://registry-1.docker.io/v2"
+DOCKER_HUB_TIMEOUT_SECONDS = 5
 SESSION_FLAGS = (
     "LOG_TO_FILE",
     "OPEN_OUTPUT_DIR_AFTER_TREATMENT",
-    "ADD_CODEC_NAME_IN_OUTPUT",
-    "VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY",
-    "IMAGE_WITHOUTBG_ADD_WITHOUTBG_IN_NAME_IN_OUTPUT",
-    "IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT",
-    "VIDEO_ASSEMBLOR_ADD_DATE_SUBTITLES",
-    "VIDEO_ASSEMBLOR_EXTRACT_AND_FILTER_DATES",
     "AUDIO_COMPRESSOR_COPY_JPEG_FILES",
 )
 SESSION_VALUES = ("AUDIO_COMPRESSOR_MP3_BITRATE_KBPS",)
@@ -119,18 +128,8 @@ COMMON_SESSION_FLAGS = {
     "OPEN_OUTPUT_DIR_AFTER_TREATMENT",
 }
 CATEGORY_SESSION_FLAGS = {
-    "Vidéo": {
-        "ADD_CODEC_NAME_IN_OUTPUT",
-        "VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY",
-        "VIDEO_ASSEMBLOR_ADD_DATE_SUBTITLES",
-        "VIDEO_ASSEMBLOR_EXTRACT_AND_FILTER_DATES",
-        # Video_encodor can launch Image_reductor as a complementary action.
-        "IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT",
-    },
-    "Image": {
-        "IMAGE_WITHOUTBG_ADD_WITHOUTBG_IN_NAME_IN_OUTPUT",
-        "IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT",
-    },
+    "Vidéo": set(),
+    "Image": set(),
     "Audio": {"AUDIO_COMPRESSOR_COPY_JPEG_FILES"},
     "PDF": set(),
     "Fichier": set(),
@@ -153,6 +152,23 @@ class ToolSpec:
     required: bool = False
     before_image: Path | None = None
     after_image: Path | None = None
+
+
+@dataclass(frozen=True)
+class DockerHubUpdateStatus:
+    """Versions compared by the read-only Docker Hub update check."""
+
+    installed_version: str
+    latest_version: str | None
+
+    @property
+    def update_available(self) -> bool | None:
+        """Return whether a newer stable tag exists, or None if unknown."""
+        installed = _version_tuple(self.installed_version)
+        latest = _version_tuple(self.latest_version)
+        if installed is None or latest is None:
+            return None
+        return latest > installed
 
 
 TOOLS: tuple[ToolSpec, ...] = (
@@ -560,6 +576,10 @@ class Job:
     finished: bool = False
     progress: int = 0
     progress_label: str = ""
+    progress_remaining: str = "calcul en cours…"
+    global_progress: int = 0
+    global_progress_label: str = ""
+    global_progress_elapsed: str = "00:00"
 
     @property
     def active(self) -> bool:
@@ -577,6 +597,7 @@ class QueuedProgress:
         total: float | None = None,
         desc: str | None = None,
         unit: str = "élément",
+        position: int | None = None,
         **_: object,
     ) -> None:
         """Initialize a queue-backed progress reporter for one background job."""
@@ -585,7 +606,10 @@ class QueuedProgress:
         self.total = total if total is not None else self._get_length(iterable)
         self.n = 0.0
         self.desc = desc or "Traitement"
-        self.unit = unit
+        # FFmpeg reports a time-based counter in seconds. In the dashboard it
+        # represents processing blocks, which is clearer than the bare "s".
+        self.unit = "bloc" if unit == "s" else unit
+        self.is_global = position is not None and position > 0
         self.started_at = perf_counter()
         self._publish()
 
@@ -597,11 +621,13 @@ class QueuedProgress:
         except TypeError:
             return None
 
-    def _label(self) -> str:
+    def _elapsed_seconds(self) -> int:
+        """Return the elapsed duration rounded down to whole seconds."""
+        return max(0, int(perf_counter() - self.started_at))
+
+    def _label(self, elapsed: int) -> str:
         """Build the compact status text displayed beside the progress bar."""
-        elapsed = max(0, int(perf_counter() - self.started_at))
-        minutes, seconds = divmod(elapsed, 60)
-        elapsed_text = f"{minutes:02d}:{seconds:02d}"
+        elapsed_text = self._format_duration(elapsed)
         if self.total:
             completed = min(self.n, self.total)
             return f"{self.desc} — {completed:.0f}/{self.total:.0f} {self.unit} — écoulé : {elapsed_text}"
@@ -609,10 +635,41 @@ class QueuedProgress:
             f"{self.desc} — {self.n:.0f} {self.unit} — écoulé : {elapsed_text}"
         )
 
+    @staticmethod
+    def _format_duration(seconds: int) -> str:
+        """Format a short duration suitable for the compact progress display."""
+        hours, remainder = divmod(max(0, seconds), 3600)
+        minutes, seconds = divmod(remainder, 60)
+        if hours:
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        return f"{minutes:02d}:{seconds:02d}"
+
+    def _remaining_estimate(self, elapsed: int) -> str:
+        """Estimate remaining time from the observed average work rate."""
+        if not self.total:
+            return "estimation indisponible"
+        completed = min(self.n, self.total)
+        if completed <= 0:
+            return "calcul en cours…"
+        remaining = round(elapsed * (self.total - completed) / completed)
+        return self._format_duration(remaining)
+
     def _publish(self) -> None:
         """Queue the current percentage and status for the UI thread."""
         percent = min(int(self.n / self.total * 100), 100) if self.total else 0
-        self.job.events.put(("progress", (percent, self._label())))
+        elapsed = self._elapsed_seconds()
+        event = "global_progress" if self.is_global else "progress"
+        self.job.events.put(
+            (
+                event,
+                (
+                    percent,
+                    self._label(elapsed),
+                    self._remaining_estimate(elapsed),
+                    self._format_duration(elapsed),
+                ),
+            )
+        )
 
     def update(self, increment: float = 1) -> None:
         """Advance progress while keeping it within the known total."""
@@ -749,6 +806,25 @@ def _recent_folder_entries(folder: Path, limit: int = 5) -> list[Path]:
     )[:limit]
 
 
+async def _save_uploaded_file(upload_file: Any, destination: Path) -> None:
+    """Persist a NiceGUI upload atomically before reporting it as imported.
+
+    Large uploads are first copied to a sibling temporary file.  If the
+    browser connection is interrupted, INPUT therefore never exposes a
+    partially copied file as a usable import.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(
+        f".{destination.name}.{uuid4().hex}.uploading"
+    )
+    try:
+        await upload_file.save(temporary)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def _clear_folder_content(folder: Path) -> int:
     """Empty one workspace folder while preserving its .gitkeep marker."""
     if not folder.is_dir():
@@ -773,6 +849,157 @@ def _startup_report() -> str:
     return f"{version}\n\nCode lancé le : {datetime.now().isoformat(timespec='seconds')}"
 
 
+def _toolbox_version() -> str:
+    """Return the image version when available, otherwise package metadata."""
+    image_version = os.environ.get("TOOLBOX_VERSION", "").strip()
+    if image_version:
+        return image_version
+    try:
+        return version("toolbox-pb")
+    except PackageNotFoundError:
+        return "inconnue"
+
+
+def _version_tuple(value: str | None) -> tuple[int, int, int] | None:
+    """Parse only stable semantic Docker tags, leaving other tags aside."""
+    if value is None:
+        return None
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", value.strip())
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def _latest_stable_docker_tag(tags: list[object]) -> str | None:
+    """Select the highest stable semantic tag instead of mutable ``latest``."""
+    stable_tags = [
+        str(tag)
+        for tag in tags
+        if _version_tuple(str(tag)) is not None
+    ]
+    return max(stable_tags, key=_version_tuple) if stable_tags else None
+
+
+def _read_json(request: Request) -> dict[str, Any]:
+    """Read a small Docker Registry JSON response with a bounded timeout."""
+    with urlopen(request, timeout=DOCKER_HUB_TIMEOUT_SECONDS) as response:
+        payload = json.load(response)
+    if not isinstance(payload, dict):
+        raise ValueError("Réponse Docker Hub invalide.")
+    return payload
+
+
+def _docker_hub_credentials() -> tuple[str, str] | None:
+    """Return optional Docker Hub credentials kept outside the project files."""
+    local_settings = dotenv_values(PROJECT_DIR / ".env", interpolate=False)
+    username = (
+        os.environ.get("TOOLBOX_DOCKER_HUB_USERNAME")
+        or local_settings.get("TOOLBOX_DOCKER_HUB_USERNAME")
+        or ""
+    ).strip()
+    token = (
+        os.environ.get("TOOLBOX_DOCKER_HUB_TOKEN")
+        or local_settings.get("TOOLBOX_DOCKER_HUB_TOKEN")
+        or ""
+    ).strip()
+    if not username and not token:
+        return None
+    if not username or not token:
+        raise RuntimeError(
+            "Configurez à la fois TOOLBOX_DOCKER_HUB_USERNAME et "
+            "TOOLBOX_DOCKER_HUB_TOKEN pour consulter un dépôt privé."
+        )
+    return username, token
+
+
+def _docker_hub_connection_error(exc: Exception) -> RuntimeError:
+    """Return an actionable error while keeping low-level details internal."""
+    if isinstance(exc, HTTPError) and exc.code in {401, 404}:
+        if _docker_hub_credentials() is not None:
+            return RuntimeError(
+                "Accès refusé au dépôt Docker Hub privé. Vérifiez le nom du "
+                "compte, le jeton et son autorisation de lecture."
+            )
+        return RuntimeError(
+            f"Le dépôt Docker Hub {DOCKER_HUB_REPOSITORY} est introuvable "
+            "ou privé. Pour un dépôt privé, renseignez le compte et le jeton "
+            "de lecture dans le fichier .env du projet."
+        )
+    if isinstance(exc, URLError) and isinstance(exc.reason, PermissionError):
+        error_code = getattr(exc.reason, "winerror", None) or getattr(
+            exc.reason, "errno", None
+        )
+        if error_code == 10013:
+            return RuntimeError(
+                "Connexion à Docker Hub bloquée sur ce PC. Vérifiez le "
+                "pare-feu, le proxy ou les règles réseau."
+            )
+    return RuntimeError("Impossible de vérifier Docker Hub. Réessayez plus tard.")
+
+
+def _docker_hub_update_status() -> DockerHubUpdateStatus:
+    """Compare the embedded version with public or configured private tags.
+
+    Credentials are optional and are read only from environment variables.
+    The dashboard obtains a short-lived Registry token on demand and never
+    stores either that token or the Docker Hub personal access token.
+    """
+    repository = DOCKER_HUB_REPOSITORY
+    installed_version = _toolbox_version()
+    token_query: dict[str, str] = {
+        'service': 'registry.docker.io',
+        'scope': f'repository:{repository}:pull',
+    }
+    auth_headers = {"Accept": "application/json"}
+    credentials = _docker_hub_credentials()
+    if credentials is not None:
+        username, access_token = credentials
+        token_query["account"] = username
+        encoded_credentials = b64encode(
+            f"{username}:{access_token}".encode("utf-8")
+        ).decode("ascii")
+        auth_headers["Authorization"] = f"Basic {encoded_credentials}"
+    token_url = f"{DOCKER_REGISTRY_AUTH_URL}?{urlencode(token_query)}"
+    try:
+        token_payload = _read_json(
+            Request(token_url, headers=auth_headers)
+        )
+        token = token_payload.get("token") or token_payload.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ValueError("Jeton de lecture Docker Hub introuvable.")
+        tags_payload = _read_json(
+            Request(
+                f"{DOCKER_REGISTRY_URL}/{repository}/tags/list",
+                headers={
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
+            )
+        )
+        tags = tags_payload.get("tags")
+        if not isinstance(tags, list):
+            raise ValueError("Liste des versions Docker Hub indisponible.")
+    except (HTTPError, URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+        raise _docker_hub_connection_error(exc) from exc
+    return DockerHubUpdateStatus(
+        installed_version=installed_version,
+        latest_version=_latest_stable_docker_tag(tags),
+    )
+
+
+def _docker_hub_update_report(status: DockerHubUpdateStatus) -> str:
+    """Format the concise status displayed in the dashboard diagnostics."""
+    local = status.installed_version
+    latest = status.latest_version
+    if latest is None:
+        return f"Version installée : {local}\nAucune version stable publiée trouvée."
+    if status.update_available is True:
+        return f"Version installée : {local}\nMise à jour disponible : {latest}"
+    if status.update_available is False:
+        return f"Version installée : {local}\nVous utilisez la dernière version : {latest}"
+    return f"Version installée : {local}\nDernière version Docker Hub : {latest}"
+
+
 def _environment_report() -> str:
     """Capture the existing CLI diagnostic without writing it to the terminal."""
     report = io.StringIO()
@@ -792,7 +1019,16 @@ def _run_job(
         False,
         False,
     )
-    job.progress, job.progress_label = 0, ""
+    job.progress, job.progress_label, job.progress_remaining = (
+        0,
+        "",
+        "calcul en cours…",
+    )
+    job.global_progress, job.global_progress_label, job.global_progress_elapsed = (
+        0,
+        "",
+        "00:00",
+    )
     job.cancel.clear()
 
     def worker() -> None:
@@ -1005,10 +1241,10 @@ def toolbox_page() -> None:
         )
         workspace_panel = ui.column().classes("w-full gap-3")
 
-        def receive_upload(event: Any) -> None:
+        async def receive_upload(event: Any) -> None:
             """Save an uploaded source file into the INPUT workspace."""
             destination = APP_CONFIG.INPUT_DIR / event.file.name
-            event.file.save(destination)
+            await _save_uploaded_file(event.file, destination)
             refresh_workspace()
             ui.notify(
                 f"{event.file.name} importé dans INPUT.", type="positive"
@@ -1023,6 +1259,34 @@ def toolbox_page() -> None:
             ui.code(_startup_report(), language="text").classes(
                 "w-full text-xs rounded-lg"
             )
+            update_report = ui.label(
+                f"Version installée : {_toolbox_version()}\n"
+                "Vérification Docker Hub non effectuée."
+            ).classes("whitespace-pre-line text-xs text-slate-300 mt-2")
+
+            def check_for_updates() -> None:
+                """Check public tags only; updating remains an admin action."""
+                try:
+                    status = _docker_hub_update_status()
+                except RuntimeError as exc:
+                    update_report.set_text(str(exc))
+                    ui.notify(str(exc), type="warning")
+                    return
+                report = _docker_hub_update_report(status)
+                update_report.set_text(report)
+                if status.update_available:
+                    ui.notify(
+                        f"Une mise à jour {status.latest_version} est disponible.",
+                        type="positive",
+                    )
+                else:
+                    ui.notify("Vérification Docker Hub terminée.")
+
+            ui.button(
+                "Vérifier les mises à jour",
+                icon="system_update",
+                on_click=check_for_updates,
+            ).props("outline no-caps").classes("w-full mt-2")
             ui.label(
                 "Versions Python, bibliothèques et outils externes"
             ).classes("text-xs font-bold tracking-wide text-indigo-200 mt-3")
@@ -1043,6 +1307,14 @@ def toolbox_page() -> None:
                         value=bool(getattr(APP_CONFIG, flag)),
                     ).classes("text-[8px] w-full")
                 setting_rows[flag] = setting_row
+            # Keep the application config in sync immediately with this
+            # session control, including OPEN_OUTPUT_DIR_AFTER_TREATMENT.
+            for flag in SESSION_FLAGS:
+                settings[flag].on_value_change(
+                    lambda event, config_flag=flag: setattr(
+                        APP_CONFIG, config_flag, bool(event.value)
+                    )
+                )
             ui.label("Valeurs de cette session").classes(
                 "text-xs text-slate-400 mt-3"
             )
@@ -1263,9 +1535,28 @@ def toolbox_page() -> None:
         )
         with active_panel:
             status = ui.label().classes("font-semibold text-indigo-900")
-            progress = ui.linear_progress(0, show_value=False).classes(
-                "w-full"
+            ui.label("Étape en cours").classes("text-xs text-slate-500")
+            with ui.row().classes("w-full items-center no-wrap gap-3"):
+                progress = ui.linear_progress(0, show_value=False).classes(
+                    "flex-grow"
+                )
+                progress_percent = ui.label("0 %").classes(
+                    "shrink-0 text-right font-semibold tabular-nums text-indigo-900"
+                )
+            global_progress_panel = ui.column().classes(
+                "w-full gap-1 hidden"
             )
+            with global_progress_panel:
+                global_progress_status = ui.label("Avancement total").classes(
+                    "text-xs text-slate-500"
+                )
+                with ui.row().classes("w-full items-center no-wrap gap-3"):
+                    global_progress = ui.linear_progress(
+                        0, show_value=False
+                    ).classes("flex-grow")
+                    global_progress_percent = ui.label("0 %").classes(
+                        "shrink-0 text-right font-semibold tabular-nums text-indigo-900"
+                    )
             console = (
                 ui.textarea(label="Journal du traitement")
                 .props("readonly outlined rows=18")
@@ -1371,6 +1662,61 @@ def toolbox_page() -> None:
                     ui.label(spec.description).classes(
                         "text-slate-600 leading-relaxed"
                     )
+                    assemblor_options: dict[str, Any] = {}
+                    tool_options: dict[str, Any] = {}
+                    if spec.key == "video_ass":
+                        tool_options["ASS_PRESERVE_SRT_TIMING"] = ui.checkbox(
+                            "Conserver le timing du SRT (sans fondu)",
+                            value=APP_CONFIG.ASS_PRESERVE_SRT_TIMING,
+                        )
+                        ui.label(
+                            "Utilise les débuts et fins du SRT, à la précision ASS "
+                            "de 0,01 s, en ignorant les durées et fondus configurés."
+                        ).classes("text-sm text-slate-500")
+                    if spec.key == "video_encode":
+                        tool_options[
+                            "VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY"
+                        ] = ui.checkbox(
+                            "Afficher toutes les métadonnées FFprobe",
+                            value=bool(
+                                APP_CONFIG.VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY
+                            ),
+                        )
+                    if spec.key == "image_reductor":
+                        tool_options["IMAGE_REDUCTOR_JPEG_QUALITY"] = ui.number(
+                            "Qualité JPEG",
+                            value=APP_CONFIG.IMAGE_REDUCTOR_JPEG_QUALITY,
+                            min=0,
+                            max=100,
+                            step=1,
+                        )
+                    if spec.key == "video_assemble":
+                        with ui.column().classes("w-full gap-1"):
+                            ui.label("Options de l’assemblage").classes(
+                                "font-semibold text-slate-700"
+                            )
+                            assemblor_options[
+                                "VIDEO_ASSEMBLOR_ADD_DATE_SUBTITLES"
+                            ] = ui.checkbox(
+                                "Ajouter les sous-titres de date",
+                                value=bool(
+                                    getattr(
+                                        APP_CONFIG,
+                                        "VIDEO_ASSEMBLOR_ADD_DATE_SUBTITLES",
+                                    )
+                                ),
+                            )
+                            assemblor_options[
+                                "VIDEO_ASSEMBLOR_EXTRACT_AND_FILTER_DATES"
+                            ] = ui.checkbox(
+                                "Extraire et filtrer les dates des vidéos",
+                                value=bool(
+                                    getattr(
+                                        APP_CONFIG,
+                                        "VIDEO_ASSEMBLOR_EXTRACT_AND_FILTER_DATES",
+                                    )
+                                ),
+                            )
                     with ui.row().classes("w-full gap-4 flex-wrap"):
                         with ui.card().classes(
                             "before-card flex-1 min-w-64 bg-slate-50"
@@ -1582,6 +1928,29 @@ def toolbox_page() -> None:
                             )
                             return
                         config = _runtime_config(settings)
+                        if _.key == "video_assemble":
+                            config = replace(
+                                config,
+                                **{
+                                    flag: bool(control.value)
+                                    for flag, control in assemblor_options.items()
+                                },
+                            )
+                        if tool_options:
+                            config = replace(
+                                config,
+                                **{
+                                    name: (
+                                        bool(control.value)
+                                        if name in {
+                                            "VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY",
+                                            "ASS_PRESERVE_SRT_TIMING",
+                                        }
+                                        else int(control.value)
+                                    )
+                                    for name, control in tool_options.items()
+                                },
+                            )
                         if _.key == "youtube_downloader":
                             options = YouTubeDownloadOptions(
                                 url=str(argument),
@@ -1601,6 +1970,14 @@ def toolbox_page() -> None:
                         _run_job(job, _.title, runner, config)
                         job_status_title.set_text("Traitement en cours")
                         job_status_detail.set_text(f"Progression · {_.title}")
+                        global_progress_panel.classes(add="hidden")
+                        progress.set_value(0)
+                        progress_percent.set_text("0 % · reste : calcul en cours…")
+                        global_progress.set_value(0)
+                        global_progress_status.set_text("Avancement total")
+                        global_progress_percent.set_text(
+                            "0 % · écoulé : 00:00"
+                        )
                         active_panel.classes(remove="hidden")
                         ui.notify(f"{_.title} démarré.", type="positive")
 
@@ -1623,7 +2000,17 @@ def toolbox_page() -> None:
                     if event == "log":
                         job.output.append(str(payload))
                     elif event == "progress":
-                        job.progress, job.progress_label = payload
+                        job.progress, job.progress_label = payload[:2]
+                        job.progress_remaining = (
+                            payload[2]
+                            if len(payload) > 2
+                            else "estimation indisponible"
+                        )
+                    elif event == "global_progress":
+                        job.global_progress, job.global_progress_label = payload[:2]
+                        job.global_progress_elapsed = (
+                            payload[3] if len(payload) > 3 else "00:00"
+                        )
                     changed = True
                 except Empty:
                     break
@@ -1636,9 +2023,28 @@ def toolbox_page() -> None:
                 )
                 progress.props(remove="indeterminate")
                 progress.set_value(job.progress / 100)
+                progress_percent.set_text(
+                    f"{job.progress} % · reste : {job.progress_remaining}"
+                )
+                if job.global_progress_label:
+                    global_progress_panel.classes(remove="hidden")
+                    global_progress_status.set_text(job.global_progress_label)
+                    global_progress.set_value(job.global_progress / 100)
+                    global_progress_percent.set_text(
+                        f"{job.global_progress} % · écoulé : "
+                        f"{job.global_progress_elapsed}"
+                    )
             elif job.finished:
                 progress.props(remove="indeterminate")
                 progress.set_value(1)
+                progress_percent.set_text("100 % · reste : 00:00")
+                if job.global_progress_label:
+                    global_progress_panel.classes(remove="hidden")
+                    global_progress_status.set_text(job.global_progress_label)
+                    global_progress.set_value(1)
+                    global_progress_percent.set_text(
+                        f"100 % · écoulé : {job.global_progress_elapsed}"
+                    )
                 status.set_text(
                     f"{job.name} terminé."
                     if not job.failed
@@ -1767,14 +2173,26 @@ def _development_reload_enabled() -> bool:
     }
 
 
+def _shutdown_after_last_client(_client: Client) -> None:
+    """Stop the local launcher after its last browser page disappears."""
+    if not any(client.has_socket_connection for client in Client.instances.values()):
+        app.shutdown()
+
+
 if __name__ in {"__main__", "__mp_main__"}:
     reload_enabled = _development_reload_enabled()
+    close_with_browser = os.environ.get("TOOLBOX_CLOSE_WITH_BROWSER") == "1"
+    if close_with_browser:
+        app.on_delete(_shutdown_after_last_client)
     ui.run(
         title="toolbox_pb",
         favicon="🧰",
         # File watching is opt-in: on Windows, repeated process spawning while
         # saving application and test files can interrupt NiceGUI imports.
         reload=reload_enabled,
+        # The desktop launcher stops shortly after the last page disconnects.
+        # Other deployments retain the longer timeout for network interruptions.
+        reconnect_timeout=1.0 if close_with_browser else 120.0,
         port=int(os.environ.get("TOOLBOX_PORT", "8080")),
         uvicorn_reload_dirs=str(PROJECT_DIR) if reload_enabled else None,
         cache_control_directives="no-store",
