@@ -2,6 +2,8 @@ services:
   toolbox:
     build:
       context: .
+      args:
+        TOOLBOX_VERSION: ${TOOLBOX_VERSION:-1.0.0}
     # Par defaut, l'image locale est utilisee. Definir TOOLBOX_IMAGE permet
     # d'utiliser une image publiee (ex. mon-compte/toolbox-pb:1.0.0).
     image: ${TOOLBOX_IMAGE:-pierrickberthe/toolbox-pb:latest}
@@ -9,6 +11,11 @@ services:
     tty: true
     ports:
       - "8080:8080"
+    environment:
+      # Facultatif : autorise la verification de mises a jour sur un depot Hub prive.
+      # Les valeurs restent dans les variables d'environnement du PC hote.
+      TOOLBOX_DOCKER_HUB_USERNAME: ${TOOLBOX_DOCKER_HUB_USERNAME:-}
+      TOOLBOX_DOCKER_HUB_TOKEN: ${TOOLBOX_DOCKER_HUB_TOKEN:-}
     volumes:
       # Fichiers visibles et persistants sur le PC Windows hote.
       - ./data/input:/app/data/input

@@ -12,6 +12,8 @@
 !/log/.gitkeep
 
 # ENV files
+.env
+.env
 poetry_toolbox - Raccourci.lnk
 
 # Python cache files
