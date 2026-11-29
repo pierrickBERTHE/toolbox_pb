@@ -20,7 +20,7 @@ Fonctionnalites disponibles dans l'interface :
 - `Image_defilor` : genere une video verticale defilante pour chaque image source et, pour les PDF, une video par image extraite de chaque page. La hauteur, la vitesse, le FPS, les temps d'arret et le codec sont parametrables.
 - `Image_reductor` : reduit les photos JPEG/PNG sans changer leur format ni leurs dimensions. Une barre de progression, la comparaison de poids globale et un bilan des images compressees, intactes et deja traitees sont affiches. Les JPEG sont reencodes a la qualite configuree (75 par defaut), les PNG sont optimises sans perte ; orientation EXIF, profil colorimetrique et transparence sont conserves. Les images non allegeables et les documents non-video sont copies intacts ; les videos compatibles sont reservees a `Video_encodor`. Les copies JPEG incluent un commentaire de suivi de traitement.
 - `Image_diapo_video_creator` : assemble toutes les photos du dossier d'entree dans une seule video avec une duree configurable par photo. Les images sont redimensionnees sans deformation, a leur orientation EXIF reelle, et leur ratio est conserve. Une piste audio unique du dossier d'entree peut etre ajoutee ; les noms des photos et leurs timings sont integres comme piste de sous-titres dans le MP4.
-- `Image_withoutbg` : supprime l'arriere-plan de chaque image source et genere un PNG transparent. Le traitement utilise le modele local de `withoutbg`, conserve l'arborescence des sous-dossiers et peut ajouter le suffixe `_WithoutBG` au nom de sortie.
+- `Image_withoutbg` : supprime l'arriere-plan de chaque image source et genere un PNG transparent. Le traitement utilise le modele local de `withoutbg` et conserve l'arborescence des sous-dossiers.
 `-- AUDIO --`
 - `Audio_compressor` : convertit les fichiers audio acceptes en MP3 au debit configure. Les MP3 deja a un debit inferieur ou egal au reglage sont copies intacts, sans reencodage ni modification de leurs metadonnees. Les jaquettes JPEG des dossiers audio peuvent etre copiees en option.
 `-- PDF --`
@@ -80,6 +80,11 @@ Sous Windows, un lanceur est aussi present :
 execute_toolbox.bat
 ```
 
+Avec ce lanceur, fermer tous les onglets de la toolbox arrête son serveur et
+ferme la console peu après la déconnexion. Un rafraîchissement ou une très courte
+déconnexion laisse le temps à la page de se reconnecter. Les traitements en
+cours sont interrompus à la fermeture.
+
 ## Deploiement avec Docker (Windows 11)
 
 Cette methode inclut Python, FFmpeg et FFprobe dans le conteneur : aucune
@@ -136,6 +141,26 @@ fichier `.env` a la racine du projet contenant :
 ```text
 TOOLBOX_IMAGE=MON_COMPTE/toolbox-pb:1.0.0
 ```
+
+### Verification des mises a jour avec un depot Docker Hub prive
+
+Le bouton de verification de mises a jour peut aussi lire les tags d'un depot
+prive. Creez dans Docker Hub un jeton d'acces personnel limite a la lecture du
+depot, puis definissez ces variables sur le PC qui execute l'application :
+
+```powershell
+$env:TOOLBOX_DOCKER_HUB_USERNAME = "MON_COMPTE"
+$env:TOOLBOX_DOCKER_HUB_TOKEN = "COLLEZ_ICI_LE_JETON"
+docker compose run --service-ports --rm toolbox
+```
+
+Ne placez jamais le jeton dans Git. Il n'est pas ecrit par l'application : il
+est uniquement transmis a Docker Hub pour obtenir un jeton de lecture
+temporaire. Le lancement natif lit aussi les deux valeurs dans le fichier
+`.env` a la racine du projet. Les variables d'environnement non vides ont priorite.
+
+Pour conserver ce parametrage avec Docker Compose, vous pouvez aussi ajouter
+ces deux variables au fichier `.env` local ; ce fichier est ignore par Git.
 
 ## Organisation du projet
 
@@ -540,16 +565,8 @@ traitement n°2 : video_encodor | Vidéo : libx265 | Audio : aac
 
 ### Noms de sortie
 
-Les fichiers reels compresses peuvent etre identifies sans renommer les copies
-intactes :
-
-- `ADD_CODEC_NAME_IN_OUTPUT=True` ajoute uniquement le codec vidéo avant
-  l'extension des vidéos réencodées, par exemple `clip_libx265.mp4`.
-- `IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT=True` ajoute `_compress_<qualité>`
-  avant l'extension des JPEG effectivement réduits, par exemple
-  `photo_compress_95.jpg`. Les PNG gardent le suffixe `_compress` car ils ne
-  reçoivent pas de qualité JPEG.
-- `IMAGE_REDUCTOR_JPEG_QUALITY` définit la qualité JPEG du réducteur ; sa
+Les sorties conservent le nom de la source. `IMAGE_REDUCTOR_JPEG_QUALITY`
+définit la qualité JPEG du réducteur ; sa
   valeur par défaut est `75`.
 
 Ce réglage est regroupé avec les autres flags utilisateur en tête de
@@ -587,12 +604,6 @@ Parametres des sous-titres ASS :
 Flags disponibles :
 
 - `LOG_TO_FILE` : redirige les sorties console vers `log/process_log.txt`
-- `ADD_CODEC_NAME_IN_OUTPUT` : ajoute le codec vidéo au nom des vidéos
-  réencodées
-- `IMAGE_WITHOUTBG_ADD_WITHOUTBG_IN_NAME_IN_OUTPUT` : ajoute `_WithoutBG` au nom des PNG
-  produits par `Image_withoutbg`
-- `IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT` : ajoute `_compress_<qualité>` aux
-  JPEG réellement réduits et `_compress` aux PNG
 - `IMAGE_REDUCTOR_JPEG_QUALITY` : règle la qualité JPEG du réducteur, de `0`
   à `100`
 - `AUDIO_COMPRESSOR_MP3_BITRATE_KBPS` : debit cible MP3 du compresseur, par

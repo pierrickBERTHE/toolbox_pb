@@ -365,17 +365,13 @@ def build_output_path(
     output_subdir: Path,
     suffix: str,
     codec_v: str,
-    add_codec: bool,
 ) -> Path:
     """
     Build the output video file path in a safe and deterministic way.
     """
 
     # Build the output filename
-    if add_codec:
-        name = f"{input_file.stem}_{codec_v}{suffix}"
-    else:
-        name = f"{input_file.stem}{suffix}"
+    name = f"{input_file.stem}{suffix}"
 
     # Build the full output path
     path = output_subdir / name
@@ -543,7 +539,6 @@ def parse_config(cfg: AppConfig) -> dict:
         "suffix": cfg.SUFFIX_OUTPUT_VIDEO,
         "input_dir": cfg.INPUT_DIR,
         "output_dir": cfg.OUTPUT_DIR,
-        "add_codec": cfg.ADD_CODEC_NAME_IN_OUTPUT,
         "print_all_keys": cfg.VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY,
     }
 

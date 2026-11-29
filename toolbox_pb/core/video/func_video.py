@@ -546,6 +546,7 @@ def convert_srt_to_ass(
     subtitle_duration_seconds: float,
     title_fade_duration_ms: int,
     subtitle_fade_duration_ms: int,
+    preserve_srt_timing: bool = False,
 ) -> None:
     """Convert an SRT file to ASS using the styles and script info of a template."""
 
@@ -554,11 +555,11 @@ def convert_srt_to_ass(
         return ((milliseconds + 999) // 1_000) * 1_000
 
     # Validate input durations and fade times
-    if title_duration_seconds <= 0 or subtitle_duration_seconds <= 0:
+    if not preserve_srt_timing and (title_duration_seconds <= 0 or subtitle_duration_seconds <= 0):
         raise ValueError(
             "Les durées des styles ASS doivent être strictement positives."
         )
-    if title_fade_duration_ms < 0 or subtitle_fade_duration_ms < 0:
+    if not preserve_srt_timing and (title_fade_duration_ms < 0 or subtitle_fade_duration_ms < 0):
         raise ValueError(
             "Les durées de fondu ASS ne peuvent pas être négatives."
         )
@@ -579,8 +580,17 @@ def convert_srt_to_ass(
     dialogues = []
     for start_ms, end_ms, text in cues:
         # Round the start and end times to the upper second
-        start_ms = round_up_to_second(start_ms)
-        end_ms = round_up_to_second(end_ms)
+        if not preserve_srt_timing:
+            start_ms = round_up_to_second(start_ms)
+            end_ms = round_up_to_second(end_ms)
+        title_end = end_ms if preserve_srt_timing else start_ms + title_duration_ms
+        subtitle_end = end_ms if preserve_srt_timing else start_ms + subtitle_duration_ms
+        title_fade = "" if preserve_srt_timing else (
+            f"{{\\fad({title_fade_duration_ms},{title_fade_duration_ms})}}"
+        )
+        subtitle_fade = "" if preserve_srt_timing else (
+            f"{{\\fad({subtitle_fade_duration_ms},{subtitle_fade_duration_ms})}}"
+        )
 
         # detect the ">" prefix for bottom black subtitles and extract the text
         bottom_black_subtitle_match = re.match(
@@ -612,15 +622,14 @@ def convert_srt_to_ass(
 
         # if the subtitle contains a date + title, create the TITLE dialogue first
         if is_dated_title:
-            title_end_ms = start_ms + title_duration_ms
+            title_end_ms = title_end
             title_ass_text = _escape_ass_text(title_text.strip())
             dialogues.append(
                 "Dialogue: 0,"
                 f"{format_ass_timestamp(start_ms)},"
                 f"{format_ass_timestamp(title_end_ms)},"
                 f"TITRE,,0,0,0,,"
-                f"{{\\fad({title_fade_duration_ms},"
-                f"{title_fade_duration_ms})}}{title_ass_text}"
+                f"{title_fade}{title_ass_text}"
             )
             ass_text = _escape_ass_text(date_text.strip())
 
@@ -632,10 +641,9 @@ def convert_srt_to_ass(
             dialogues.append(
                 "Dialogue: 0,"
                 f"{format_ass_timestamp(start_ms)},"
-                f"{format_ass_timestamp(start_ms + title_duration_ms)},"
+                f"{format_ass_timestamp(title_end)},"
                 f"TITRE,,0,0,0,,"
-                f"{{\\fad({title_fade_duration_ms},"
-                f"{title_fade_duration_ms})}}{ass_text}"
+                f"{title_fade}{ass_text}"
             )
             continue
 
@@ -643,10 +651,9 @@ def convert_srt_to_ass(
         dialogues.append(
             "Dialogue: 0,"
             f"{format_ass_timestamp(start_ms)},"
-            f"{format_ass_timestamp(start_ms + subtitle_duration_ms)},"
+            f"{format_ass_timestamp(subtitle_end)},"
             f"sous-titre,,0,0,0,,"
-            f"{{\\fad({subtitle_fade_duration_ms},"
-            f"{subtitle_fade_duration_ms})}}{ass_text}"
+            f"{subtitle_fade}{ass_text}"
         )
 
     # Write the ASS content to the output file, ensuring the parent directory exists
@@ -1222,7 +1229,11 @@ def encode_full_video(
         # Parse progress from FFmpeg output with a shared progress helper
         filename = Path(input_path).name
         error_lines = consume_ffmpeg_progress(
-            proc, duration=duration, desc=filename
+            proc,
+            duration=duration,
+            desc=filename,
+            position=0,
+            leave=False,
         )
 
         # Wait enf of FFmpeg

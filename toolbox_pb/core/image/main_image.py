@@ -80,14 +80,7 @@ def image_reductor(cfg: AppConfig, quality: int | None = None) -> bool:
             continue
 
         # Determine the output path for the reduced image
-        compression_suffix = ""
-        if cfg.IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT:
-            compression_suffix = "_compress"
-            if input_file.suffix.lower() in {".jpg", ".jpeg"}:
-                compression_suffix += f"_{quality}"
-        output_path = output_subdir / (
-            f"{input_file.stem}{compression_suffix}{input_file.suffix}"
-        )
+        output_path = output_subdir / f"{input_file.stem}{input_file.suffix}"
         # Check if the output file already exists; if so, skip processing
         if output_path.exists():
             emit(f"Réduction déjà réalisée : {input_file.name}")
@@ -184,14 +177,7 @@ def image_withoutbg(cfg: AppConfig) -> bool:
         output_subdir = func_glob.build_output_subdir_from_input(
             input_file, cfg.INPUT_DIR, cfg.OUTPUT_DIR
         )
-        withoutbg_suffix = (
-            "_WithoutBG"
-            if cfg.IMAGE_WITHOUTBG_ADD_WITHOUTBG_IN_NAME_IN_OUTPUT
-            else ""
-        )
-        output_path = (
-            output_subdir / f"{input_file.stem}{withoutbg_suffix}.png"
-        )
+        output_path = output_subdir / f"{input_file.stem}.png"
 
         # skip processing if the output file already exists
         if output_path.exists():

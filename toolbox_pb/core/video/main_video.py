@@ -148,8 +148,13 @@ def video_encodor(cfg: AppConfig) -> bool:
     unchanged_videos = 0
     already_encoded_videos = 0
     failed_videos = 0
+    # Keep this outer progress separate from the FFmpeg progress of the video
+    # currently being encoded. The dashboard renders it as total progress.
     for input_file in progress(
-        video_files, desc="Video_encodor", unit="vidéo"
+        video_files,
+        desc="Progression totale",
+        unit="vidéo",
+        position=1,
     ):
         # --- CREATE OUTPUT SUBDIR STRUCTURE BASED ON INPUT FILE PATH ---
         output_subdir = func_glob.build_output_subdir_from_input(
@@ -162,7 +167,6 @@ def video_encodor(cfg: AppConfig) -> bool:
             output_subdir,
             config["suffix"],
             config["codec_v"],
-            config["add_codec"],
         )
 
         # ------------- ENCODE VIDEO IF NOT ALREADY DONE -------------
@@ -488,7 +492,6 @@ def video_audio_decalator(cfg: AppConfig, delay: float | None = None) -> bool:
             output_subdir,
             config["suffix"],
             config["codec_v"],
-            config["add_codec"],
         )
 
         # Check if already decalated
@@ -745,6 +748,7 @@ def video_convert_srt_to_ass(cfg: AppConfig) -> bool:
                 subtitle_duration_seconds=cfg.ASS_SUBTITLE_DURATION_SECONDS,
                 title_fade_duration_ms=cfg.ASS_TITLE_FADE_DURATION_MS,
                 subtitle_fade_duration_ms=cfg.ASS_SUBTITLE_FADE_DURATION_MS,
+                preserve_srt_timing=cfg.ASS_PRESERVE_SRT_TIMING,
             )
         is_empty_folder = False
 
@@ -806,6 +810,7 @@ def video_ass_hard_integrator(cfg: AppConfig) -> bool:
                     subtitle_duration_seconds=cfg.ASS_SUBTITLE_DURATION_SECONDS,
                     title_fade_duration_ms=cfg.ASS_TITLE_FADE_DURATION_MS,
                     subtitle_fade_duration_ms=cfg.ASS_SUBTITLE_FADE_DURATION_MS,
+                    preserve_srt_timing=cfg.ASS_PRESERVE_SRT_TIMING,
                 )
                 converted_ass_paths[srt_file] = ass_path
             emit("    ✅ Conversion SRT vers ASS terminée.\n")
@@ -830,7 +835,6 @@ def video_ass_hard_integrator(cfg: AppConfig) -> bool:
                 output_subdir,
                 config["suffix"],
                 config["codec_v"],
-                config["add_codec"],
             )
             # integrate ASS subtitles into the video using FFmpeg
             if output_path.exists():
