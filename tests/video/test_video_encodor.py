@@ -79,7 +79,6 @@ def fake_config(tmp_path):
         OUTPUT_DIR=output_dir,
         SEGMENT_DIR=segment_dir,
         LOG_TO_FILE=False,
-        ADD_CODEC_NAME_IN_OUTPUT=False,
         VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY=False,
     )
 
@@ -282,57 +281,6 @@ def test_skip_encoding_if_output_exists(fake_config, capsys):
         ) in captured.out
 
 
-def test_output_name_with_codec_flag(fake_config):
-    """
-    Output filename must include codec names when the flag is enabled.
-    """
-
-    # Create a modified config with ADD_CODEC_NAME_IN_OUTPUT enabled
-    fake_config = fake_config.__class__(
-        **{
-            **fake_config.__dict__,
-            "ADD_CODEC_NAME_IN_OUTPUT": True,
-        }
-    )
-
-    # Create a fake input video
-    input_video = fake_config.INPUT_DIR / "video.mp4"
-    input_video.touch()
-
-    # Mock all functions with side effects
-    with (
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.encode_full_video"
-        ) as m_encode,
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.get_all_metadata",
-            return_value={},
-        ),
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.print_metadata_diff_summary"
-        ),
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.compute_size_reduction",
-            return_value={},
-        ),
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.print_size_reduction"
-        ),
-        mock.patch("toolbox_pb.core.func_global.print_section"),
-    ):
-        # Run the function under test
-        video_encodor(fake_config)
-
-        # Retrieve the output path used for encoding
-        output_path = m_encode.call_args.kwargs["output_path"]
-
-        # Ensure codec name is included in filename
-        assert output_path.stem.endswith("_libx265")
-
-        # Ensure output extension is correct
-        assert output_path.suffix == ".mp4"
-
-
 def test_print_all_metadata_when_flag_enabled(fake_config):
     """
     Full metadata must be printed when the corresponding flag is enabled.
@@ -524,60 +472,6 @@ def test_video_encodor_mixed_files(fake_config):
         # Verify the correct file was passed
         call_kwargs = m_encode.call_args.kwargs
         assert call_kwargs["input_path"] == video_file
-
-
-def test_video_encodor_with_codec_name_in_output(fake_config):
-    """
-    Functional test: Output naming with codec information included.
-
-    Verifies that when ADD_CODEC_NAME_IN_OUTPUT is enabled,
-    output filenames correctly include the video codec identifier.
-    """
-
-    # Enable codec name in output
-    fake_config = fake_config.__class__(
-        **{
-            **fake_config.__dict__,
-            "ADD_CODEC_NAME_IN_OUTPUT": True,
-            "CODEC_VIDEO": "libx265",
-        }
-    )
-
-    # Create input video
-    input_video = fake_config.INPUT_DIR / "original_video.mp4"
-    input_video.touch()
-
-    # Mock all dependencies
-    with (
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.encode_full_video"
-        ) as m_encode,
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.get_all_metadata",
-            return_value={},
-        ),
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.print_metadata_diff_summary"
-        ),
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.compute_size_reduction",
-            return_value={},
-        ),
-        mock.patch(
-            "toolbox_pb.core.video.main_video.func_vid.print_size_reduction"
-        ),
-        mock.patch("toolbox_pb.core.func_global.print_section"),
-    ):
-        # Run the function
-        video_encodor(fake_config)
-
-        # Get the output path used
-        output_path = m_encode.call_args.kwargs["output_path"]
-
-        # Verify codec name is in the output filename
-        assert "libx265" in output_path.name
-        assert output_path.suffix == ".mp4"
-        assert output_path.parent == fake_config.OUTPUT_DIR
 
 
 def test_video_encodor_metadata_workflow(fake_config):

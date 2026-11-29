@@ -79,7 +79,6 @@ def fake_config(tmp_path):
         OUTPUT_DIR=output_dir,
         SEGMENT_DIR=segment_dir,
         LOG_TO_FILE=False,
-        ADD_CODEC_NAME_IN_OUTPUT=False,
         VIDEO_ENCODOR_PRINT_ALL_KEYS_IN_METADATA_SUMMARY=False,
         VIDEO_ASSEMBLOR_ADD_DATE_SUBTITLES=False,
         IMAGE_DIAPO_MAX_HEIGHT=1080,

@@ -39,7 +39,6 @@ def fake_config(tmp_path):
         OUTPUT_DIR=output_dir,
         SEGMENT_DIR=segment_dir,
         LOG_TO_FILE=False,
-        ADD_CODEC_NAME_IN_OUTPUT=True,
     )
 
 
@@ -57,7 +56,7 @@ def test_burns_matching_ass_with_global_codecs_and_output_name(fake_config):
     burner.assert_called_once_with(
         input_video=video,
         ass_path=ass,
-        output_video=fake_config.OUTPUT_DIR / "clip_libx265.mp4",
+        output_video=fake_config.OUTPUT_DIR / "clip.mp4",
         codec_video="libx265",
         codec_audio="aac",
         processing_comment="toolbox_pb :\nn_1 : video_ass_hard_integrator | V : libx265 | A : aac",

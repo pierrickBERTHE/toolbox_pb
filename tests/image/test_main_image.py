@@ -27,9 +27,6 @@ def build_fake_cfg(tmp_path):
         INPUT_ACCEPTED_VIDEO_FILES={".mp4"},
         INPUT_ACCEPTED_PDF_FILES={".pdf"},
         SUFFIX_OUTPUT_VIDEO=".mp4",
-        ADD_CODEC_NAME_IN_OUTPUT=True,
-        IMAGE_WITHOUTBG_ADD_WITHOUTBG_IN_NAME_IN_OUTPUT=True,
-        IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT=False,
         IMAGE_REDUCTOR_JPEG_QUALITY=95,
         INPUT_DIR=tmp_path / "input",
         OUTPUT_DIR=tmp_path / "output",
@@ -318,12 +315,9 @@ def test_image_reductor_mirrors_subdirectories_and_skips_existing(tmp_path):
     assert (cfg.OUTPUT_DIR / "notes.txt").read_bytes() == b"notes to preserve"
 
 
-def test_image_reductor_adds_compress_and_jpeg_quality_suffix_when_enabled(
-    tmp_path,
-):
-    """A reduced JPEG is marked with its configured compression quality."""
+def test_image_reductor_keeps_original_name_for_reduced_jpeg(tmp_path):
+    """A reduced JPEG keeps its source filename."""
     cfg = build_fake_cfg(tmp_path)
-    cfg.IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT = True
     cfg.INPUT_DIR.mkdir(parents=True)
     source = cfg.INPUT_DIR / "photo.jpg"
     source.touch()
@@ -345,7 +339,7 @@ def test_image_reductor_adds_compress_and_jpeg_quality_suffix_when_enabled(
 
     reduce_mock.assert_called_once_with(
         input_path=source,
-        output_path=cfg.OUTPUT_DIR / "photo_compress_95.jpg",
+        output_path=cfg.OUTPUT_DIR / "photo.jpg",
         quality=95,
     )
 
@@ -415,7 +409,7 @@ def test_image_withoutbg_mirrors_subdirectories_and_skips_existing(tmp_path):
     source = cfg.INPUT_DIR / "nested" / "photo.jpg"
     source.parent.mkdir(parents=True)
     source.touch()
-    existing = cfg.OUTPUT_DIR / "nested" / "already_WithoutBG.png"
+    existing = cfg.OUTPUT_DIR / "nested" / "already.png"
     existing.parent.mkdir(parents=True)
     existing.touch()
     (cfg.INPUT_DIR / "nested" / "already.png").touch()
@@ -435,7 +429,7 @@ def test_image_withoutbg_mirrors_subdirectories_and_skips_existing(tmp_path):
     load_mock.assert_called_once_with()
     remove_mock.assert_called_once_with(
         source,
-        cfg.OUTPUT_DIR / "nested" / "photo_WithoutBG.png",
+        cfg.OUTPUT_DIR / "nested" / "photo.png",
         mock.sentinel.remover,
         processing_comment="toolbox_pb :\nn_1 : image_withoutbg",
     )
@@ -467,10 +461,9 @@ def test_image_withoutbg_continues_after_one_image_failure(tmp_path, capsys):
     assert "1 ignorée(s) après erreur" in capsys.readouterr().out
 
 
-def test_image_withoutbg_can_omit_output_suffix(tmp_path):
-    """The output suffix should follow the dedicated configuration flag."""
+def test_image_withoutbg_uses_source_stem_for_output(tmp_path):
+    """The output PNG keeps the source stem."""
     cfg = build_fake_cfg(tmp_path)
-    cfg.IMAGE_WITHOUTBG_ADD_WITHOUTBG_IN_NAME_IN_OUTPUT = False
     cfg.INPUT_DIR.mkdir(parents=True)
     source = cfg.INPUT_DIR / "portrait.jpg"
     source.touch()

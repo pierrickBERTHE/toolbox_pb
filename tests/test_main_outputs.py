@@ -90,9 +90,6 @@ def test_main_prints_config_flags(monkeypatch):
             cfg,
             flag_names=[
                 "LOG_TO_FILE",
-                "ADD_CODEC_NAME_IN_OUTPUT",
-                "IMAGE_WITHOUTBG_ADD_WITHOUTBG_IN_NAME_IN_OUTPUT",
-                "IMAGE_REDUCTOR_ADD_COMPRESS_TO_IMAGE_NAME_IN_OUTPUT",
                 "AUDIO_COMPRESSOR_MP3_BITRATE_KBPS",
                 "AUDIO_COMPRESSOR_COPY_JPEG_FILES",
                 "VIDEO_ASSEMBLOR_ADD_DATE_SUBTITLES",

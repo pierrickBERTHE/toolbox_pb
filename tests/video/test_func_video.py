@@ -198,6 +198,8 @@ def test_encode_full_video_builds_minimal_ffmpeg_command():
         proc,
         duration=12.5,
         desc="in.mp4",
+        position=0,
+        leave=False,
     )
 
     proc.wait.assert_called_once()

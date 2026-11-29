@@ -90,6 +90,30 @@ def test_returns_true_when_no_srt_file_exists(fake_config):
     assert video_convert_srt_to_ass(fake_config) is True
 
 
+def test_preserves_srt_times_without_configured_durations_or_fades(fake_config):
+    config = replace(
+        fake_config,
+        ASS_PRESERVE_SRT_TIMING=True,
+        ASS_TITLE_DURATION_SECONDS=0,
+        ASS_SUBTITLE_DURATION_SECONDS=0,
+        ASS_TITLE_FADE_DURATION_MS=-1,
+        ASS_SUBTITLE_FADE_DURATION_MS=-1,
+    )
+    (config.INPUT_DIR / "captions.srt").write_text(
+        "1\n00:00:01,230 --> 00:00:02,870\nUn titre\n\n"
+        "2\n00:00:04,120 --> 00:00:06,340\n26/12/2024 - Souvenir\n\n"
+        "3\n00:00:08,560 --> 00:00:09,780\n> Texte en bas\n",
+        encoding="utf-8",
+    )
+    assert video_convert_srt_to_ass(config) is False
+    output = (config.OUTPUT_DIR / "captions.ass").read_text(encoding="utf-8")
+    assert "0:00:01.23,0:00:02.87,TITRE" in output
+    assert "0:00:04.12,0:00:06.34,TITRE" in output
+    assert "0:00:04.12,0:00:06.34,sous-titre" in output
+    assert "0:00:08.56,0:00:09.78,sous-titre" in output
+    assert "\\fad(" not in output
+
+
 def test_uses_configured_ass_durations_and_fades(fake_config):
     """Verify that configured ASS durations and fades are written to output."""
     config = replace(

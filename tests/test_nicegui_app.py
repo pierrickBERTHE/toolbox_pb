@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+import asyncio
 import sys
 from types import SimpleNamespace
 from unittest import mock
@@ -11,6 +12,44 @@ import pytest
 from toolbox_pb.core import events
 from toolbox_pb.core.cancellation import ProcessingCancelled
 from toolbox_pb.ui import nicegui_app
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_local_launcher_stops_only_after_last_client(monkeypatch, connected):
+    shutdown = mock.Mock()
+    monkeypatch.setattr(nicegui_app.app, "shutdown", shutdown)
+    monkeypatch.setattr(
+        nicegui_app.Client, "instances", {"other": SimpleNamespace(has_socket_connection=connected)}
+    )
+
+    nicegui_app._shutdown_after_last_client(None)
+
+    assert shutdown.call_count == (0 if connected else 1)
+
+
+@pytest.fixture(autouse=True)
+def isolate_docker_credentials(monkeypatch):
+    """Never use the user's Docker credentials in interface tests."""
+    monkeypatch.delenv("TOOLBOX_DOCKER_HUB_USERNAME", raising=False)
+    monkeypatch.delenv("TOOLBOX_DOCKER_HUB_TOKEN", raising=False)
+    monkeypatch.setattr(nicegui_app, "dotenv_values", lambda *a, **k: {})
+
+
+def test_docker_credentials_load_local_env_without_interpolation(monkeypatch, tmp_path):
+    from dotenv import dotenv_values
+
+    (tmp_path / ".env").write_text(
+        'TOOLBOX_DOCKER_HUB_USERNAME=test-user\n'
+        'TOOLBOX_DOCKER_HUB_TOKEN="test-${literal}-token"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(nicegui_app, "PROJECT_DIR", tmp_path)
+    monkeypatch.setattr(nicegui_app, "dotenv_values", dotenv_values)
+    assert nicegui_app._docker_hub_credentials() == (
+        "test-user", "test-${literal}-token"
+    )
+    monkeypatch.setenv("TOOLBOX_DOCKER_HUB_TOKEN", "environment-token")
+    assert nicegui_app._docker_hub_credentials()[1] == "environment-token"
 
 
 def test_recent_folder_entries_hides_gitkeep_and_sorts_by_modification(
@@ -29,6 +68,39 @@ def test_recent_folder_entries_hides_gitkeep_and_sorts_by_modification(
 
     assert [entry.name for entry in entries] == ["newer.mp4", "older.txt"]
     assert nicegui_app._recent_folder_entries(tmp_path / "missing") == []
+
+
+def test_save_uploaded_file_awaits_nicegui_write_and_creates_destination(
+    tmp_path,
+):
+    upload_file = mock.AsyncMock()
+    destination = tmp_path / "input" / "source.mp4"
+
+    async def save(path):
+        path.write_bytes(b"complete upload")
+
+    upload_file.save.side_effect = save
+
+    asyncio.run(nicegui_app._save_uploaded_file(upload_file, destination))
+
+    assert destination.parent.is_dir()
+    assert destination.read_bytes() == b"complete upload"
+    temporary = upload_file.save.await_args.args[0]
+    assert temporary.parent == destination.parent
+    assert temporary.name.endswith(".uploading")
+    assert not temporary.exists()
+
+
+def test_save_uploaded_file_removes_a_partial_copy_after_an_error(tmp_path):
+    upload_file = mock.Mock()
+    upload_file.save = mock.AsyncMock(side_effect=OSError("connection lost"))
+    destination = tmp_path / "input" / "source.mp4"
+
+    with pytest.raises(OSError, match="connection lost"):
+        asyncio.run(nicegui_app._save_uploaded_file(upload_file, destination))
+
+    assert not destination.exists()
+    assert not list(destination.parent.glob("*.uploading"))
 
 
 def test_clear_folder_content_preserves_gitkeep_and_removes_nested_content(
@@ -91,6 +163,136 @@ def test_environment_and_startup_reports_reuse_the_existing_diagnostics(
     assert nicegui_app._environment_report() == "Python          : test"
 
 
+def test_docker_hub_update_check_compares_only_stable_version_tags(
+    monkeypatch,
+):
+    monkeypatch.setenv("TOOLBOX_VERSION", "2.3.0")
+    requests = []
+    responses = iter(
+        [
+            {"token": "anonymous-read-token"},
+            {"tags": ["latest", "2.2.9", "2.3.1", "2.4.0-rc.1"]},
+        ]
+    )
+
+    def read_json(request):
+        requests.append(request)
+        return next(responses)
+
+    monkeypatch.setattr(nicegui_app, "_read_json", read_json)
+
+    status = nicegui_app._docker_hub_update_status()
+
+    assert status.installed_version == "2.3.0"
+    assert status.latest_version == "2.3.1"
+    assert status.update_available is True
+    assert "repository%3Apierrickberthe%2Ftoolbox-pb%3Apull" in requests[0].full_url
+    assert requests[1].get_header("Authorization") == "Bearer anonymous-read-token"
+    assert "Mise à jour disponible : 2.3.1" in nicegui_app._docker_hub_update_report(
+        status
+    )
+
+
+def test_docker_hub_update_check_authenticates_for_a_private_repository(
+    monkeypatch,
+):
+    monkeypatch.setenv("TOOLBOX_DOCKER_HUB_USERNAME", "pierrickberthe")
+    monkeypatch.setenv("TOOLBOX_DOCKER_HUB_TOKEN", "read-only-token")
+    requests = []
+    responses = iter([{"token": "private-read-token"}, {"tags": ["1.0.0"]}])
+
+    def read_json(request):
+        requests.append(request)
+        return next(responses)
+
+    monkeypatch.setattr(nicegui_app, "_read_json", read_json)
+
+    status = nicegui_app._docker_hub_update_status()
+
+    assert status.latest_version == "1.0.0"
+    assert "account=pierrickberthe" in requests[0].full_url
+    assert requests[0].get_header("Authorization") == "Basic cGllcnJpY2tiZXJ0aGU6cmVhZC1vbmx5LXRva2Vu"
+    assert requests[1].get_header("Authorization") == "Bearer private-read-token"
+
+
+def test_docker_hub_update_check_requires_both_private_repo_credentials(monkeypatch):
+    monkeypatch.setenv("TOOLBOX_DOCKER_HUB_USERNAME", "pierrickberthe")
+    monkeypatch.delenv("TOOLBOX_DOCKER_HUB_TOKEN", raising=False)
+
+    with pytest.raises(RuntimeError, match="à la fois"):
+        nicegui_app._docker_hub_update_status()
+
+
+def test_docker_hub_update_check_explains_rejected_private_repo_credentials(
+    monkeypatch,
+):
+    monkeypatch.setenv("TOOLBOX_DOCKER_HUB_USERNAME", "pierrickberthe")
+    monkeypatch.setenv("TOOLBOX_DOCKER_HUB_TOKEN", "read-only-token")
+    response = mock.Mock()
+    monkeypatch.setattr(
+        nicegui_app,
+        "_read_json",
+        mock.Mock(side_effect=nicegui_app.HTTPError("url", 401, "", {}, response)),
+    )
+
+    with pytest.raises(RuntimeError, match="Accès refusé"):
+        nicegui_app._docker_hub_update_status()
+
+
+def test_docker_hub_update_check_has_a_safe_network_error(monkeypatch):
+    monkeypatch.setattr(
+        nicegui_app,
+        "_read_json",
+        mock.Mock(side_effect=nicegui_app.URLError("offline")),
+    )
+
+    with pytest.raises(RuntimeError, match="Impossible de vérifier Docker Hub"):
+        nicegui_app._docker_hub_update_status()
+
+
+def test_docker_hub_update_check_explains_a_blocked_windows_socket(monkeypatch):
+    blocked_socket = PermissionError(10013, "accès interdit")
+    monkeypatch.setattr(
+        nicegui_app,
+        "_read_json",
+        mock.Mock(side_effect=nicegui_app.URLError(blocked_socket)),
+    )
+
+    with pytest.raises(RuntimeError, match="Connexion à Docker Hub bloquée"):
+        nicegui_app._docker_hub_update_status()
+
+
+@pytest.mark.parametrize("status_code", [401, 404])
+def test_docker_hub_update_check_explains_private_or_missing_repo(
+    monkeypatch, status_code
+):
+    response = mock.Mock()
+    monkeypatch.setattr(
+        nicegui_app,
+        "_read_json",
+        mock.Mock(side_effect=nicegui_app.HTTPError("url", status_code, "", {}, response)),
+    )
+
+    with pytest.raises(RuntimeError, match="introuvable ou privé"):
+        nicegui_app._docker_hub_update_status()
+
+
+@pytest.mark.parametrize(
+    ("installed", "latest", "expected"),
+    [
+        ("2.3.0", "2.3.0", "dernière version"),
+        ("development", "2.3.0", "Dernière version Docker Hub"),
+        ("2.3.0", None, "Aucune version stable"),
+    ],
+)
+def test_docker_hub_report_handles_equal_and_unversioned_images(
+    installed, latest, expected
+):
+    status = nicegui_app.DockerHubUpdateStatus(installed, latest)
+
+    assert expected in nicegui_app._docker_hub_update_report(status)
+
+
 def test_runtime_config_applies_every_session_control():
     settings = {
         flag: SimpleNamespace(value=False)
@@ -103,7 +305,6 @@ def test_runtime_config_applies_every_session_control():
     config = nicegui_app._runtime_config(settings)
 
     assert config.LOG_TO_FILE is True
-    assert config.ADD_CODEC_NAME_IN_OUTPUT is False
     assert config.AUDIO_COMPRESSOR_MP3_BITRATE_KBPS == 192
     assert config.LOG_LEVEL == "DEBUG"
 
@@ -244,9 +445,64 @@ def test_queued_progress_reports_percentages_and_supports_iterables():
     ]
     assert events[0] == (
         "progress",
-        (0, "Copies — 0/2 fichier — écoulé : 00:00"),
+        (
+            0,
+            "Copies — 0/2 fichier — écoulé : 00:00",
+            "calcul en cours…",
+            "00:00",
+        ),
     )
     assert events[-1][1][0] == 100
+
+
+def test_queued_progress_labels_ffmpeg_updates_as_blocks():
+    job = nicegui_app.Job()
+    progress = nicegui_app.QueuedProgress(
+        job, total=44, desc="source.AVI", unit="s"
+    )
+
+    progress.update(21)
+
+    assert job.events.get_nowait()[1][1] == (
+        "source.AVI — 0/44 bloc — écoulé : 00:00"
+    )
+    assert job.events.get_nowait()[1][1] == (
+        "source.AVI — 21/44 bloc — écoulé : 00:00"
+    )
+
+
+def test_queued_progress_uses_a_separate_channel_for_global_progress():
+    job = nicegui_app.Job()
+    progress = nicegui_app.QueuedProgress(
+        job, total=4, desc="Progression globale", position=1
+    )
+
+    progress.update(2)
+
+    assert job.events.get_nowait() == (
+        "global_progress",
+        (
+            0,
+            "Progression globale — 0/4 élément — écoulé : 00:00",
+            "calcul en cours…",
+            "00:00",
+        ),
+    )
+    event, payload = job.events.get_nowait()
+    assert event == "global_progress"
+    assert payload[0] == 50
+
+
+def test_queued_progress_estimates_remaining_time(monkeypatch):
+    timestamps = iter((100.0, 100.0, 102.0))
+    monkeypatch.setattr(nicegui_app, "perf_counter", lambda: next(timestamps))
+    job = nicegui_app.Job()
+    progress = nicegui_app.QueuedProgress(job, total=2)
+
+    job.events.get_nowait()
+    progress.update()
+
+    assert job.events.get_nowait()[1][2] == "00:02"
 
 
 def test_queued_progress_handles_unknown_totals_and_context_manager():
